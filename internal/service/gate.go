@@ -12,8 +12,44 @@ import (
 	"github.com/google/uuid"
 )
 
+// SiteService manages parking sites.
+type SiteService interface {
+	CreateSite(ctx context.Context, name, description string) (*domain.Site, error)
+	ListSites(ctx context.Context) ([]*domain.Site, error)
+	GetSite(ctx context.Context, id uuid.UUID) (*domain.Site, error)
+}
+
+type siteService struct{ sites repository.SiteRepository }
+
+// NewSiteService returns a new SiteService.
+func NewSiteService(sites repository.SiteRepository) SiteService {
+	return &siteService{sites: sites}
+}
+
+func (s *siteService) CreateSite(ctx context.Context, name, description string) (*domain.Site, error) {
+	site := &domain.Site{
+		ID:          uuid.New(),
+		Name:        name,
+		Description: description,
+		CreatedAt:   time.Now().UTC(),
+	}
+	if err := s.sites.Create(ctx, site); err != nil {
+		return nil, err
+	}
+	return site, nil
+}
+
+func (s *siteService) ListSites(ctx context.Context) ([]*domain.Site, error) {
+	return s.sites.List(ctx)
+}
+
+func (s *siteService) GetSite(ctx context.Context, id uuid.UUID) (*domain.Site, error) {
+	return s.sites.GetByID(ctx, id)
+}
+
 // GateService controls physical gates and records actions.
 type GateService interface {
+	CreateGate(ctx context.Context, siteID uuid.UUID, name, unifiDeviceID, unifiDoorID string, direction domain.GateDirection) (*domain.Gate, error)
 	UnlockGate(ctx context.Context, gateID, operatorID uuid.UUID, reason string) (*domain.GateAction, error)
 	GetGate(ctx context.Context, id uuid.UUID) (*domain.Gate, error)
 	ListGates(ctx context.Context, siteID uuid.UUID) ([]*domain.Gate, error)
@@ -105,6 +141,23 @@ func (s *gateService) UnlockGate(ctx context.Context, gateID, operatorID uuid.UU
 	})
 
 	return action, nil
+}
+
+func (s *gateService) CreateGate(ctx context.Context, siteID uuid.UUID, name, unifiDeviceID, unifiDoorID string, direction domain.GateDirection) (*domain.Gate, error) {
+	gate := &domain.Gate{
+		ID:            uuid.New(),
+		SiteID:        siteID,
+		Name:          name,
+		UnifiDeviceID: unifiDeviceID,
+		UnifiDoorID:   unifiDoorID,
+		Direction:     direction,
+		Status:        domain.GateStatusUnknown,
+		CreatedAt:     time.Now().UTC(),
+	}
+	if err := s.gates.Create(ctx, gate); err != nil {
+		return nil, err
+	}
+	return gate, nil
 }
 
 func (s *gateService) GetGate(ctx context.Context, id uuid.UUID) (*domain.Gate, error) {

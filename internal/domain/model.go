@@ -22,7 +22,7 @@ type User struct {
 	Name         string
 	Email        string
 	Role         UserRole
-	PasswordHash string
+	PasswordHash string `json:"-"`
 	CreatedAt    time.Time
 }
 

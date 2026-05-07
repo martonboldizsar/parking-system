@@ -48,9 +48,9 @@ func main() {
 	log.Info("database ready")
 
 	// Repositories
-	userRepo     := postgres.NewUserRepo(pool)
-	_             = postgres.NewSiteRepo(pool) // available for future site handlers
-	gateRepo     := postgres.NewGateRepo(pool)
+	userRepo       := postgres.NewUserRepo(pool)
+	siteRepo       := postgres.NewSiteRepo(pool)
+	gateRepo       := postgres.NewGateRepo(pool)
 	gateActRepo  := postgres.NewGateActionRepo(pool)
 	vehicleRepo  := postgres.NewVehicleRepo(pool)
 	invitationRepo := postgres.NewInvitationRepo(pool)
@@ -60,29 +60,34 @@ func main() {
 
 	// UniFi provider
 	var provider unifi.AccessProvider
+	var noopAdapter *noop.Adapter // non-nil only in noop mode, used for dev simulation
 	switch cfg.IntegrationMode {
 	case "native":
 		provider = native.New(cfg.UnifiURL, cfg.UnifiAPIToken, log)
 	default:
 		log.Info("using noop UniFi provider")
-		provider = noop.New()
+		noopAdapter = noop.New()
+		provider = noopAdapter
 	}
 
 	// Services
 	auditSvc      := service.NewAuditService(auditRepo)
 	authSvc       := service.NewAuthService(userRepo, cfg.JWTSecret, cfg.JWTExpiry)
+	siteSvc       := service.NewSiteService(siteRepo)
 	gateSvc       := service.NewGateService(gateRepo, gateActRepo, provider, auditSvc)
 	bookingSvc    := service.NewBookingService(bookingRepo, auditSvc)
 	invitationSvc := service.NewInvitationService(invitationRepo, auditSvc)
-	sessionSvc    := service.NewSessionService(pool, sessionRepo, vehicleRepo, bookingRepo, invitationRepo, auditSvc)
+	sessionSvc    := service.NewSessionService(pool, sessionRepo, gateRepo, vehicleRepo, bookingRepo, invitationRepo, auditSvc)
 
 	// HTTP server
 	router := api.NewRouter(cfg, api.Services{
 		Auth:        authSvc,
+		Sites:       siteSvc,
 		Sessions:    sessionSvc,
 		Bookings:    bookingSvc,
 		Invitations: invitationSvc,
 		Gates:       gateSvc,
+		Simulator:   noopAdapter, // nil when integration_mode=native — disables /dev routes
 		Audit:       auditSvc,
 	}, log)
 

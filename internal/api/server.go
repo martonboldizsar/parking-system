@@ -4,6 +4,7 @@ package api
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"log/slog"
 	"net/http"
 	"time"
@@ -21,12 +22,21 @@ import (
 
 // Services is the set of service dependencies injected into every handler.
 type Services struct {
-	Auth       service.AuthService
-	Sessions   service.SessionService
-	Bookings   service.BookingService
+	Auth        service.AuthService
+	Sites       service.SiteService
+	Sessions    service.SessionService
+	Bookings    service.BookingService
 	Invitations service.InvitationService
-	Gates      service.GateService
-	Audit      service.AuditService
+	Gates       service.GateService
+	Audit       service.AuditService
+	// Simulator is optional. When non-nil (noop mode only), dev simulation
+	// endpoints are registered at /api/v1/dev/simulate/*.
+	Simulator LPRSimulator
+}
+
+// LPRSimulator is implemented by *noop.Adapter and allows injecting fake LPR events.
+type LPRSimulator interface {
+	SendLPR(plate, direction, unifiDoorID string)
 }
 
 // NewRouter builds and returns the chi router with all routes registered.
@@ -44,6 +54,11 @@ func NewRouter(cfg *config.Config, svc Services, log *slog.Logger) http.Handler 
 	// Authenticated routes
 	r.Group(func(r chi.Router) {
 		r.Use(middleware.RequireAuth(cfg.JWTSecret))
+
+		// Sites
+		r.Get("/api/v1/sites", listSitesHandler(svc.Sites))
+		r.Post("/api/v1/sites", createSiteHandler(svc.Sites))
+		r.Get("/api/v1/sites/{id}", getSiteHandler(svc.Sites))
 
 		// Sessions
 		r.Get("/api/v1/sessions", listSessionsHandler(svc.Sessions))
@@ -65,6 +80,7 @@ func NewRouter(cfg *config.Config, svc Services, log *slog.Logger) http.Handler 
 
 		// Gates
 		r.Get("/api/v1/gates", listGatesHandler(svc.Gates))
+		r.Post("/api/v1/gates", createGateHandler(svc.Gates))
 		r.Get("/api/v1/gates/{id}", getGateHandler(svc.Gates))
 		r.Post("/api/v1/gates/{id}/unlock", unlockGateHandler(svc.Gates))
 
@@ -77,6 +93,13 @@ func NewRouter(cfg *config.Config, svc Services, log *slog.Logger) http.Handler 
 			r.Post("/api/v1/auth/users", createUserHandler(svc.Auth))
 		})
 	})
+
+	// Dev simulation endpoints — only registered when a Simulator is provided (noop mode).
+	if svc.Simulator != nil {
+		log.Warn("dev simulation endpoints enabled — DO NOT use in production",
+			"prefix", "/api/v1/dev")
+		r.Post("/api/v1/dev/simulate/lpr", simulateLPRHandler(svc.Simulator))
+	}
 
 	return r
 }
@@ -102,8 +125,25 @@ func actorID(r *http.Request) uuid.UUID {
 	if !ok {
 		return uuid.Nil
 	}
-	sub, _ := claims["sub"].(string)
-	id, _ := uuid.Parse(sub)
+	rawSub, ok := claims["sub"]
+	if !ok {
+		return uuid.Nil
+	}
+
+	var sub string
+	switch v := rawSub.(type) {
+	case string:
+		sub = v
+	case []byte:
+		sub = string(v)
+	default:
+		sub = fmt.Sprint(v)
+	}
+
+	id, err := uuid.Parse(sub)
+	if err != nil {
+		return uuid.Nil
+	}
 	return id
 }
 
@@ -119,6 +159,11 @@ func httpStatusForError(err error) int {
 		return http.StatusUnauthorized
 	case errors.Is(err, domain.ErrForbidden):
 		return http.StatusForbidden
+	case errors.Is(err, domain.ErrInvitationInvalid):
+		return http.StatusNotFound
+	case errors.Is(err, domain.ErrInvitationExpired),
+		errors.Is(err, domain.ErrInvitationRevoked):
+		return http.StatusGone
 	case errors.Is(err, domain.ErrInvalidInput):
 		return http.StatusUnprocessableEntity
 	case errors.Is(err, domain.ErrGateUnreachable):
@@ -175,6 +220,59 @@ func createUserHandler(auth service.AuthService) http.HandlerFunc {
 			return
 		}
 		writeJSON(w, http.StatusCreated, user)
+	}
+}
+
+// ── sites ─────────────────────────────────
+
+func listSitesHandler(sites service.SiteService) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		list, err := sites.ListSites(r.Context())
+		if err != nil {
+			writeError(w, http.StatusInternalServerError, err.Error())
+			return
+		}
+		writeJSON(w, http.StatusOK, list)
+	}
+}
+
+func getSiteHandler(sites service.SiteService) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		id, err := parseUUID(chi.URLParam(r, "id"))
+		if err != nil {
+			writeError(w, http.StatusBadRequest, "invalid id")
+			return
+		}
+		site, err := sites.GetSite(r.Context(), id)
+		if err != nil {
+			writeError(w, httpStatusForError(err), err.Error())
+			return
+		}
+		writeJSON(w, http.StatusOK, site)
+	}
+}
+
+func createSiteHandler(sites service.SiteService) http.HandlerFunc {
+	type request struct {
+		Name        string `json:"name"`
+		Description string `json:"description"`
+	}
+	return func(w http.ResponseWriter, r *http.Request) {
+		var req request
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			writeError(w, http.StatusBadRequest, "invalid request body")
+			return
+		}
+		if req.Name == "" {
+			writeError(w, http.StatusUnprocessableEntity, "name is required")
+			return
+		}
+		site, err := sites.CreateSite(r.Context(), req.Name, req.Description)
+		if err != nil {
+			writeError(w, httpStatusForError(err), err.Error())
+			return
+		}
+		writeJSON(w, http.StatusCreated, site)
 	}
 }
 
@@ -397,7 +495,7 @@ func revokeInvitationHandler(invitations service.InvitationService) http.Handler
 func acceptInvitationHandler(invitations service.InvitationService) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		token := chi.URLParam(r, "token")
-		inv, err := invitations.GetByToken(r.Context(), token)
+		inv, err := invitations.AcceptInvitation(r.Context(), token)
 		if err != nil {
 			writeError(w, httpStatusForError(err), err.Error())
 			return
@@ -407,6 +505,36 @@ func acceptInvitationHandler(invitations service.InvitationService) http.Handler
 }
 
 // ── gates ─────────────────────────────────
+
+func createGateHandler(gates service.GateService) http.HandlerFunc {
+	type request struct {
+		SiteID        uuid.UUID            `json:"site_id"`
+		Name          string               `json:"name"`
+		UnifiDeviceID string               `json:"unifi_device_id"`
+		UnifiDoorID   string               `json:"unifi_door_id"`
+		Direction     domain.GateDirection `json:"direction"`
+	}
+	return func(w http.ResponseWriter, r *http.Request) {
+		var req request
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			writeError(w, http.StatusBadRequest, "invalid request body")
+			return
+		}
+		if req.Name == "" || req.UnifiDoorID == "" || req.SiteID == uuid.Nil {
+			writeError(w, http.StatusUnprocessableEntity, "site_id, name and unifi_door_id are required")
+			return
+		}
+		if req.Direction == "" {
+			req.Direction = domain.DirectionBoth
+		}
+		gate, err := gates.CreateGate(r.Context(), req.SiteID, req.Name, req.UnifiDeviceID, req.UnifiDoorID, req.Direction)
+		if err != nil {
+			writeError(w, httpStatusForError(err), err.Error())
+			return
+		}
+		writeJSON(w, http.StatusCreated, gate)
+	}
+}
 
 func listGatesHandler(gates service.GateService) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
@@ -472,5 +600,53 @@ func listAuditHandler(audit service.AuditService) http.HandlerFunc {
 			return
 		}
 		writeJSON(w, http.StatusOK, list)
+	}
+}
+
+// ── dev simulation ────────────────────────
+
+// simulateLPRHandler injects a fake LPR event through the noop adapter,
+// causing the full session pipeline (vehicle upsert → active-session check →
+// booking linkage → session create/close) to execute as if a real camera fired.
+//
+// POST /api/v1/dev/simulate/lpr
+//
+//	{
+//	  "license_plate": "ABC-123",
+//	  "direction":     "entry",        // "entry" | "exit"
+//	  "unifi_door_id": "<uuid or any>" // must match a gate.unifi_door_id row in DB
+//	}
+func simulateLPRHandler(sim LPRSimulator) http.HandlerFunc {
+	type request struct {
+		LicensePlate string `json:"license_plate"`
+		Direction    string `json:"direction"`
+		UnifiDoorID  string `json:"unifi_door_id"`
+	}
+	return func(w http.ResponseWriter, r *http.Request) {
+		var req request
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			writeError(w, http.StatusBadRequest, "invalid request body")
+			return
+		}
+		if req.LicensePlate == "" {
+			writeError(w, http.StatusUnprocessableEntity, "license_plate is required")
+			return
+		}
+		if req.Direction != "entry" && req.Direction != "exit" {
+			writeError(w, http.StatusUnprocessableEntity, `direction must be "entry" or "exit"`)
+			return
+		}
+		if req.UnifiDoorID == "" {
+			writeError(w, http.StatusUnprocessableEntity, "unifi_door_id is required")
+			return
+		}
+
+		sim.SendLPR(req.LicensePlate, req.Direction, req.UnifiDoorID)
+		writeJSON(w, http.StatusAccepted, map[string]string{
+			"status":        "queued",
+			"license_plate": req.LicensePlate,
+			"direction":     req.Direction,
+			"unifi_door_id": req.UnifiDoorID,
+		})
 	}
 }

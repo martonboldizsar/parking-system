@@ -36,6 +36,7 @@ type StartSessionRequest struct {
 type sessionService struct {
 	db          *pgxpool.Pool
 	sessions    repository.SessionRepository
+	gates       repository.GateRepository
 	vehicles    repository.VehicleRepository
 	bookings    repository.BookingRepository
 	invitations repository.InvitationRepository
@@ -46,6 +47,7 @@ type sessionService struct {
 func NewSessionService(
 	db *pgxpool.Pool,
 	sessions repository.SessionRepository,
+	gates repository.GateRepository,
 	vehicles repository.VehicleRepository,
 	bookings repository.BookingRepository,
 	invitations repository.InvitationRepository,
@@ -54,6 +56,7 @@ func NewSessionService(
 	return &sessionService{
 		db:          db,
 		sessions:    sessions,
+		gates:       gates,
 		vehicles:    vehicles,
 		bookings:    bookings,
 		invitations: invitations,
@@ -68,6 +71,12 @@ func (s *sessionService) StartSession(ctx context.Context, req StartSessionReque
 		txVehicles := postgres.NewVehicleRepo(tx)
 		txSessions := postgres.NewSessionRepo(tx)
 		txBookings := postgres.NewBookingRepo(tx)
+		txGates := postgres.NewGateRepo(tx)
+
+		gate, err := txGates.GetByID(ctx, req.EntryGateID)
+		if err != nil {
+			return err
+		}
 
 		vehicle, err := txVehicles.Upsert(ctx, req.LicensePlate, nil)
 		if err != nil {
@@ -91,6 +100,7 @@ func (s *sessionService) StartSession(ctx context.Context, req StartSessionReque
 
 		session = &domain.ParkingSession{
 			ID:             uuid.New(),
+			SiteID:         gate.SiteID,
 			VehicleID:      vehicle.ID,
 			EntryGateID:    req.EntryGateID,
 			Source:         req.Source,
@@ -189,6 +199,11 @@ func (s *sessionService) HandleLPREvent(ctx context.Context, e event.Event) erro
 		return fmt.Errorf("invalid gate_id in lpr payload: %w", err)
 	}
 
+	gate, err := s.gates.GetByID(ctx, gateID)
+	if err != nil {
+		return err
+	}
+
 	switch payload.Direction {
 	case "entry":
 		// Check for an existing active session — if found, it's a duplicate entry; skip.
@@ -207,6 +222,7 @@ func (s *sessionService) HandleLPREvent(ctx context.Context, e event.Event) erro
 
 		sess := &domain.ParkingSession{
 			ID:             uuid.New(),
+			SiteID:         gate.SiteID,
 			VehicleID:      vehicle.ID,
 			EntryGateID:    gateID,
 			Source:         domain.SourceLPR,

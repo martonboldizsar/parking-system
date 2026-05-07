@@ -1,0 +1,489 @@
+{
+    "info": {
+        "_postman_id": "parking-system-v1",
+        "name": "Parking System API",
+        "description": "Full API collection for the parking management system.\n\nWorkflow for testing without hardware (INTEGRATION_MODE=noop):\n1. Login → copy token → set `bearerToken` variable\n2. Create a Site\n3. Create a Gate (with any unifi_door_id, e.g. \"door-entry-01\")\n4. Simulate LPR entry → session is auto-created\n5. Simulate LPR exit → session is auto-closed\n6. Check the session list to confirm",
+        "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
+    },
+    "variable": [
+        {
+            "key": "baseUrl",
+            "value": "http://localhost:8080"
+        },
+        {
+            "key": "bearerToken",
+            "value": ""
+        },
+        {
+            "key": "siteId",
+            "value": ""
+        },
+        {
+            "key": "gateId",
+            "value": ""
+        },
+        {
+            "key": "sessionId",
+            "value": ""
+        },
+        {
+            "key": "bookingId",
+            "value": ""
+        },
+        {
+            "key": "invitationId",
+            "value": ""
+        }
+    ],
+    "auth": {
+        "type": "bearer",
+        "bearer": [
+            {
+                "key": "token",
+                "value": "{{bearerToken}}",
+                "type": "string"
+            }
+        ]
+    },
+    "item": [
+        {
+            "name": "Health",
+            "item": [
+                {
+                    "name": "GET /health",
+                    "request": {
+                        "method": "GET",
+                        "url": "{{baseUrl}}/health"
+                    }
+                }
+            ]
+        },
+        {
+            "name": "Auth",
+            "item": [
+                {
+                    "name": "Login",
+                    "event": [
+                        {
+                            "listen": "test",
+                            "script": {
+                                "exec": [
+                                    "var data = pm.response.json();",
+                                    "if (data.token) { pm.collectionVariables.set('bearerToken', data.token); }"
+                                ]
+                            }
+                        }
+                    ],
+                    "request": {
+                        "method": "POST",
+                        "url": "{{baseUrl}}/api/v1/auth/login",
+                        "header": [
+                            {
+                                "key": "Content-Type",
+                                "value": "application/json"
+                            }
+                        ],
+                        "body": {
+                            "mode": "raw",
+                            "raw": "{\n  \"email\": \"admin@example.com\",\n  \"password\": \"changeme\"\n}"
+                        }
+                    }
+                },
+                {
+                    "name": "Create User (admin only)",
+                    "request": {
+                        "method": "POST",
+                        "url": "{{baseUrl}}/api/v1/auth/users",
+                        "header": [
+                            {
+                                "key": "Content-Type",
+                                "value": "application/json"
+                            }
+                        ],
+                        "body": {
+                            "mode": "raw",
+                            "raw": "{\n  \"name\": \"Alice Operator\",\n  \"email\": \"alice@example.com\",\n  \"password\": \"changeme\",\n  \"role\": \"operator\"\n}"
+                        }
+                    }
+                }
+            ]
+        },
+        {
+            "name": "Sites",
+            "item": [
+                {
+                    "name": "List Sites",
+                    "request": {
+                        "method": "GET",
+                        "url": "{{baseUrl}}/api/v1/sites"
+                    }
+                },
+                {
+                    "name": "Get Site",
+                    "request": {
+                        "method": "GET",
+                        "url": "{{baseUrl}}/api/v1/sites/{{siteId}}"
+                    }
+                },
+                {
+                    "name": "Create Site",
+                    "event": [
+                        {
+                            "listen": "test",
+                            "script": {
+                                "exec": [
+                                    "var data = pm.response.json();",
+                                    "if (data.ID) { pm.collectionVariables.set('siteId', data.ID); }"
+                                ]
+                            }
+                        }
+                    ],
+                    "request": {
+                        "method": "POST",
+                        "url": "{{baseUrl}}/api/v1/sites",
+                        "header": [
+                            {
+                                "key": "Content-Type",
+                                "value": "application/json"
+                            }
+                        ],
+                        "body": {
+                            "mode": "raw",
+                            "raw": "{\n  \"name\": \"HQ Parking\",\n  \"description\": \"Main office underground parking\"\n}"
+                        }
+                    }
+                }
+            ]
+        },
+        {
+            "name": "Gates",
+            "item": [
+                {
+                    "name": "List Gates (by site)",
+                    "request": {
+                        "method": "GET",
+                        "url": {
+                            "raw": "{{baseUrl}}/api/v1/gates?site_id={{siteId}}",
+                            "host": [
+                                "{{baseUrl}}"
+                            ],
+                            "path": [
+                                "api",
+                                "v1",
+                                "gates"
+                            ],
+                            "query": [
+                                {
+                                    "key": "site_id",
+                                    "value": "{{siteId}}"
+                                }
+                            ]
+                        }
+                    }
+                },
+                {
+                    "name": "Create Gate",
+                    "event": [
+                        {
+                            "listen": "test",
+                            "script": {
+                                "exec": [
+                                    "var data = pm.response.json();",
+                                    "if (data.id) { pm.collectionVariables.set('gateId', data.id); }"
+                                ]
+                            }
+                        }
+                    ],
+                    "request": {
+                        "method": "POST",
+                        "url": "{{baseUrl}}/api/v1/gates",
+                        "header": [
+                            {
+                                "key": "Content-Type",
+                                "value": "application/json"
+                            }
+                        ],
+                        "body": {
+                            "mode": "raw",
+                            "raw": "{\n  \"site_id\": \"{{siteId}}\",\n  \"name\": \"Main Entry\",\n  \"unifi_device_id\": \"ua-pro-01\",\n  \"unifi_door_id\": \"door-entry-01\",\n  \"direction\": \"entry\"\n}"
+                        }
+                    }
+                },
+                {
+                    "name": "Get Gate",
+                    "request": {
+                        "method": "GET",
+                        "url": "{{baseUrl}}/api/v1/gates/{{gateId}}"
+                    }
+                },
+                {
+                    "name": "Unlock Gate",
+                    "request": {
+                        "method": "POST",
+                        "url": "{{baseUrl}}/api/v1/gates/{{gateId}}/unlock",
+                        "header": [
+                            {
+                                "key": "Content-Type",
+                                "value": "application/json"
+                            }
+                        ],
+                        "body": {
+                            "mode": "raw",
+                            "raw": "{\n  \"reason\": \"Manual override by operator\"\n}"
+                        }
+                    }
+                }
+            ]
+        },
+        {
+            "name": "Sessions",
+            "item": [
+                {
+                    "name": "List Sessions",
+                    "request": {
+                        "method": "GET",
+                        "url": "{{baseUrl}}/api/v1/sessions"
+                    }
+                },
+                {
+                    "name": "Start Session (manual)",
+                    "event": [
+                        {
+                            "listen": "test",
+                            "script": {
+                                "exec": [
+                                    "var data = pm.response.json();",
+                                    "if (data.id) { pm.collectionVariables.set('sessionId', data.id); }"
+                                ]
+                            }
+                        }
+                    ],
+                    "request": {
+                        "method": "POST",
+                        "url": "{{baseUrl}}/api/v1/sessions",
+                        "header": [
+                            {
+                                "key": "Content-Type",
+                                "value": "application/json"
+                            }
+                        ],
+                        "body": {
+                            "mode": "raw",
+                            "raw": "{\n  \"license_plate\": \"ABC-123\",\n  \"entry_gate_id\": \"{{gateId}}\"\n}"
+                        }
+                    }
+                },
+                {
+                    "name": "Get Session",
+                    "request": {
+                        "method": "GET",
+                        "url": "{{baseUrl}}/api/v1/sessions/{{sessionId}}"
+                    }
+                },
+                {
+                    "name": "End Session",
+                    "request": {
+                        "method": "PATCH",
+                        "url": "{{baseUrl}}/api/v1/sessions/{{sessionId}}/end"
+                    }
+                }
+            ]
+        },
+        {
+            "name": "Bookings",
+            "item": [
+                {
+                    "name": "List Bookings",
+                    "request": {
+                        "method": "GET",
+                        "url": "{{baseUrl}}/api/v1/bookings"
+                    }
+                },
+                {
+                    "name": "Create Booking",
+                    "event": [
+                        {
+                            "listen": "test",
+                            "script": {
+                                "exec": [
+                                    "var data = pm.response.json();",
+                                    "if (data.id) { pm.collectionVariables.set('bookingId', data.id); }"
+                                ]
+                            }
+                        }
+                    ],
+                    "request": {
+                        "method": "POST",
+                        "url": "{{baseUrl}}/api/v1/bookings",
+                        "header": [
+                            {
+                                "key": "Content-Type",
+                                "value": "application/json"
+                            }
+                        ],
+                        "body": {
+                            "mode": "raw",
+                            "raw": "{\n  \"vehicle_id\": \"<vehicle-uuid>\",\n  \"site_id\": \"{{siteId}}\",\n  \"spot_label\": \"A12\",\n  \"start_at\": \"2026-05-08T08:00:00Z\",\n  \"end_at\":   \"2026-05-08T18:00:00Z\"\n}"
+                        }
+                    }
+                },
+                {
+                    "name": "Get Booking",
+                    "request": {
+                        "method": "GET",
+                        "url": "{{baseUrl}}/api/v1/bookings/{{bookingId}}"
+                    }
+                },
+                {
+                    "name": "Cancel Booking",
+                    "request": {
+                        "method": "DELETE",
+                        "url": "{{baseUrl}}/api/v1/bookings/{{bookingId}}"
+                    }
+                }
+            ]
+        },
+        {
+            "name": "Invitations",
+            "item": [
+                {
+                    "name": "List Invitations",
+                    "request": {
+                        "method": "GET",
+                        "url": "{{baseUrl}}/api/v1/invitations"
+                    }
+                },
+                {
+                    "name": "Create Invitation",
+                    "event": [
+                        {
+                            "listen": "test",
+                            "script": {
+                                "exec": [
+                                    "var data = pm.response.json();",
+                                    "if (data.id) { pm.collectionVariables.set('invitationId', data.id); }"
+                                ]
+                            }
+                        }
+                    ],
+                    "request": {
+                        "method": "POST",
+                        "url": "{{baseUrl}}/api/v1/invitations",
+                        "header": [
+                            {
+                                "key": "Content-Type",
+                                "value": "application/json"
+                            }
+                        ],
+                        "body": {
+                            "mode": "raw",
+                            "raw": "{\n  \"license_plate\": \"XYZ-999\",\n  \"site_id\": \"{{siteId}}\",\n  \"valid_from\":  \"2026-05-08T07:00:00Z\",\n  \"valid_until\": \"2026-05-08T20:00:00Z\"\n}"
+                        }
+                    }
+                },
+                {
+                    "name": "Get Invitation",
+                    "request": {
+                        "method": "GET",
+                        "url": "{{baseUrl}}/api/v1/invitations/{{invitationId}}"
+                    }
+                },
+                {
+                    "name": "Revoke Invitation",
+                    "request": {
+                        "method": "DELETE",
+                        "url": "{{baseUrl}}/api/v1/invitations/{{invitationId}}"
+                    }
+                },
+                {
+                    "name": "Accept Invitation (public link)",
+                    "request": {
+                        "auth": {
+                            "type": "noauth"
+                        },
+                        "method": "GET",
+                        "url": "{{baseUrl}}/api/v1/invitations/accept/<token>"
+                    }
+                }
+            ]
+        },
+        {
+            "name": "Audit",
+            "item": [
+                {
+                    "name": "List Audit Events",
+                    "request": {
+                        "method": "GET",
+                        "url": "{{baseUrl}}/api/v1/audit"
+                    }
+                }
+            ]
+        },
+        {
+            "name": "🧪 Dev Simulation (noop mode only)",
+            "description": "Only available when INTEGRATION_MODE=noop.\nSimulates LPR camera events to exercise the full session pipeline without hardware.",
+            "item": [
+                {
+                    "name": "Simulate LPR — Entry",
+                    "request": {
+                        "auth": {
+                            "type": "noauth"
+                        },
+                        "method": "POST",
+                        "url": "{{baseUrl}}/api/v1/dev/simulate/lpr",
+                        "header": [
+                            {
+                                "key": "Content-Type",
+                                "value": "application/json"
+                            }
+                        ],
+                        "body": {
+                            "mode": "raw",
+                            "raw": "{\n  \"license_plate\": \"ABC-123\",\n  \"direction\": \"entry\",\n  \"unifi_door_id\": \"door-entry-01\"\n}"
+                        }
+                    }
+                },
+                {
+                    "name": "Simulate LPR — Exit",
+                    "request": {
+                        "auth": {
+                            "type": "noauth"
+                        },
+                        "method": "POST",
+                        "url": "{{baseUrl}}/api/v1/dev/simulate/lpr",
+                        "header": [
+                            {
+                                "key": "Content-Type",
+                                "value": "application/json"
+                            }
+                        ],
+                        "body": {
+                            "mode": "raw",
+                            "raw": "{\n  \"license_plate\": \"ABC-123\",\n  \"direction\": \"exit\",\n  \"unifi_door_id\": \"door-exit-01\"\n}"
+                        }
+                    }
+                },
+                {
+                    "name": "Simulate LPR — Invited Visitor Entry",
+                    "request": {
+                        "auth": {
+                            "type": "noauth"
+                        },
+                        "method": "POST",
+                        "url": "{{baseUrl}}/api/v1/dev/simulate/lpr",
+                        "header": [
+                            {
+                                "key": "Content-Type",
+                                "value": "application/json"
+                            }
+                        ],
+                        "body": {
+                            "mode": "raw",
+                            "raw": "{\n  \"license_plate\": \"XYZ-999\",\n  \"direction\": \"entry\",\n  \"unifi_door_id\": \"door-entry-01\"\n}"
+                        }
+                    }
+                }
+            ]
+        }
+    ]
+}

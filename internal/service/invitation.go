@@ -16,6 +16,7 @@ import (
 // InvitationService manages visitor invitations.
 type InvitationService interface {
 	CreateInvitation(ctx context.Context, req CreateInvitationRequest) (*domain.Invitation, error)
+	AcceptInvitation(ctx context.Context, token string) (*domain.Invitation, error)
 	RevokeInvitation(ctx context.Context, id, actorID uuid.UUID) error
 	GetInvitation(ctx context.Context, id uuid.UUID) (*domain.Invitation, error)
 	GetByToken(ctx context.Context, token string) (*domain.Invitation, error)
@@ -45,6 +46,10 @@ func NewInvitationService(invitations repository.InvitationRepository, audit Aud
 }
 
 func (s *invitationService) CreateInvitation(ctx context.Context, req CreateInvitationRequest) (*domain.Invitation, error) {
+	if req.ActorID == uuid.Nil {
+		return nil, domain.ErrUnauthorized
+	}
+
 	if !req.ValidUntil.After(req.ValidFrom) {
 		return nil, fmt.Errorf("%w: valid_until must be after valid_from", domain.ErrInvalidInput)
 	}
@@ -56,13 +61,14 @@ func (s *invitationService) CreateInvitation(ctx context.Context, req CreateInvi
 
 	inv := &domain.Invitation{
 		ID:           uuid.New(),
+		InviterID:    req.ActorID,
 		LicensePlate: req.LicensePlate,
 		SiteID:       req.SiteID,
 		Token:        tok,
 		Status:       domain.InvitationPending,
 		ValidFrom:    req.ValidFrom,
 		ValidUntil:   req.ValidUntil,
-				CreatedAt:    time.Now().UTC(),
+		CreatedAt:    time.Now().UTC(),
 	}
 	if err := s.invitations.Create(ctx, inv); err != nil {
 		return nil, err
@@ -102,6 +108,60 @@ func (s *invitationService) RevokeInvitation(ctx context.Context, id, actorID uu
 	})
 
 	return nil
+}
+
+func (s *invitationService) AcceptInvitation(ctx context.Context, token string) (*domain.Invitation, error) {
+	if token == "" {
+		return nil, domain.ErrInvitationInvalid
+	}
+
+	inv, err := s.invitations.GetByToken(ctx, token)
+	if err != nil {
+		if err == domain.ErrNotFound {
+			return nil, domain.ErrInvitationInvalid
+		}
+		return nil, err
+	}
+
+	now := time.Now().UTC()
+	if now.After(inv.ValidUntil) {
+		if inv.Status != domain.InvitationExpired {
+			_ = s.invitations.UpdateStatus(ctx, inv.ID, domain.InvitationExpired)
+			inv.Status = domain.InvitationExpired
+		}
+		return nil, domain.ErrInvitationExpired
+	}
+	if now.Before(inv.ValidFrom) {
+		return nil, fmt.Errorf("%w: invitation is not active yet", domain.ErrInvalidInput)
+	}
+
+	switch inv.Status {
+	case domain.InvitationAccepted:
+		return inv, nil
+	case domain.InvitationRevoked:
+		return nil, domain.ErrInvitationRevoked
+	case domain.InvitationExpired:
+		return nil, domain.ErrInvitationExpired
+	case domain.InvitationPending:
+		// proceed
+	default:
+		return nil, fmt.Errorf("%w: invalid invitation state", domain.ErrInvalidInput)
+	}
+
+	if err := s.invitations.UpdateStatus(ctx, inv.ID, domain.InvitationAccepted); err != nil {
+		return nil, err
+	}
+	inv.Status = domain.InvitationAccepted
+
+	_ = s.audit.Append(ctx, &domain.AuditEvent{
+		EntityType:   "invitation",
+		EntityID:     inv.ID,
+		EventType:    "invitation.accepted",
+		ActorType:    domain.ActorSystem,
+		SourceSystem: "public",
+	})
+
+	return inv, nil
 }
 
 func (s *invitationService) GetInvitation(ctx context.Context, id uuid.UUID) (*domain.Invitation, error) {
