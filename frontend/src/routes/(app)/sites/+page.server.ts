@@ -1,0 +1,100 @@
+import { fail } from '@sveltejs/kit';
+import type { Actions, PageServerLoad } from './$types';
+import { authApi, AUTH_COOKIE } from '$lib/api';
+
+export const load: PageServerLoad = async ({ parent, url }) => {
+    const { token, sites } = await parent();
+
+    const selectedSiteId = url.searchParams.get('site_id') ?? (sites[0]?.ID ?? '');
+
+    let gates: Record<string, unknown>[] = [];
+    if (selectedSiteId) {
+        const res = await authApi(token, `/api/v1/gates?site_id=${selectedSiteId}`);
+        gates = res.ok ? await res.json() : [];
+    }
+
+    return { gates, selectedSiteId };
+};
+
+export const actions: Actions = {
+    createSite: async ({ request, cookies }) => {
+        const token = cookies.get(AUTH_COOKIE);
+        if (!token) return fail(401, { error: 'Not authenticated' });
+
+        const fd = await request.formData();
+        const name = String(fd.get('name') ?? '');
+        const description = String(fd.get('description') ?? '');
+
+        if (!name) return fail(400, { error: 'Name is required' });
+
+        const res = await authApi(token, '/api/v1/sites', {
+            method: 'POST',
+            body: JSON.stringify({ name, description })
+        });
+        const body = await res.json();
+        if (!res.ok) return fail(res.status, { error: body.error ?? 'Failed to create site' });
+        return { ok: true, action: 'createSite', siteId: body.ID };
+    },
+
+    createGate: async ({ request, cookies }) => {
+        const token = cookies.get(AUTH_COOKIE);
+        if (!token) return fail(401, { error: 'Not authenticated' });
+
+        const fd = await request.formData();
+        const site_id = String(fd.get('site_id') ?? '');
+        const name = String(fd.get('name') ?? '');
+        const unifi_door_id = String(fd.get('unifi_door_id') ?? '');
+        const unifi_device_id = String(fd.get('unifi_device_id') ?? '');
+        const direction = String(fd.get('direction') ?? 'entry');
+
+        if (!site_id || !name || !unifi_door_id) {
+            return fail(400, { error: 'Site, name and door ID are required' });
+        }
+
+        const res = await authApi(token, '/api/v1/gates', {
+            method: 'POST',
+            body: JSON.stringify({ site_id, name, unifi_door_id, unifi_device_id, direction })
+        });
+        const body = await res.json();
+        if (!res.ok) return fail(res.status, { error: body.error ?? 'Failed to create gate' });
+        return { ok: true, action: 'createGate' };
+    },
+
+    simulateLpr: async ({ request }) => {
+        const fd = await request.formData();
+        const license_plate = String(fd.get('license_plate') ?? '');
+        const direction = String(fd.get('direction') ?? 'entry');
+        const unifi_door_id = String(fd.get('unifi_door_id') ?? '');
+
+        if (!license_plate || !unifi_door_id) {
+            return fail(400, { error: 'Plate and door ID are required' });
+        }
+
+        const { api } = await import('$lib/api');
+        const res = await api('/api/v1/dev/simulate/lpr', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ license_plate, direction, unifi_door_id })
+        });
+        const body = await res.json();
+        if (!res.ok) return fail(res.status, { error: body.error ?? 'Simulation failed' });
+        return { ok: true, action: 'simulateLpr', message: `LPR ${direction} event queued for ${license_plate}` };
+    },
+
+    unlockGate: async ({ request, cookies }) => {
+        const token = cookies.get(AUTH_COOKIE);
+        if (!token) return fail(401, { error: 'Not authenticated' });
+
+        const fd = await request.formData();
+        const id = String(fd.get('id') ?? '');
+        const reason = String(fd.get('reason') ?? 'Manual override');
+
+        const res = await authApi(token, `/api/v1/gates/${id}/unlock`, {
+            method: 'POST',
+            body: JSON.stringify({ reason })
+        });
+        const body = await res.json();
+        if (!res.ok) return fail(res.status, { error: body.error ?? 'Failed to unlock gate' });
+        return { ok: true, action: 'unlockGate' };
+    }
+};

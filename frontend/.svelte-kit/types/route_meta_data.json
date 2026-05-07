@@ -1,0 +1,38 @@
+{
+	"/(app)": [
+		"src/routes/(app)/+layout.server.ts"
+	],
+	"/": [
+		"src/routes/+page.server.ts"
+	],
+	"/(app)/audit": [
+		"src/routes/(app)/audit/+page.server.ts",
+		"src/routes/(app)/+layout.server.ts"
+	],
+	"/(app)/bookings": [
+		"src/routes/(app)/bookings/+page.server.ts",
+		"src/routes/(app)/+layout.server.ts"
+	],
+	"/(app)/dashboard": [
+		"src/routes/(app)/dashboard/+page.server.ts",
+		"src/routes/(app)/+layout.server.ts"
+	],
+	"/(app)/invitations": [
+		"src/routes/(app)/invitations/+page.server.ts",
+		"src/routes/(app)/+layout.server.ts"
+	],
+	"/login": [
+		"src/routes/login/+page.server.ts"
+	],
+	"/logout": [
+		"src/routes/logout/+server.ts"
+	],
+	"/(app)/sessions": [
+		"src/routes/(app)/sessions/+page.server.ts",
+		"src/routes/(app)/+layout.server.ts"
+	],
+	"/(app)/sites": [
+		"src/routes/(app)/sites/+page.server.ts",
+		"src/routes/(app)/+layout.server.ts"
+	]
+}
