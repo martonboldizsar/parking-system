@@ -1,0 +1,45 @@
+version: "3.9"
+
+services:
+  db:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: parking
+      POSTGRES_PASSWORD: parking
+      POSTGRES_DB: parking
+    ports:
+      - "5432:5432"
+    volumes:
+      - pg_data:/var/lib/postgresql/data
+    healthcheck:
+      test: [ "CMD-SHELL", "pg_isready -U parking" ]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  app:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    depends_on:
+      db:
+        condition: service_healthy
+    environment:
+      PORT: "8080"
+      DATABASE_URL: "postgres://parking:parking@db:5432/parking?sslmode=disable"
+      JWT_SECRET: "change-me-in-production"
+      JWT_EXPIRY: "24h"
+      INTEGRATION_MODE: "noop"
+      LOG_LEVEL: "info"
+      READ_TIMEOUT: "30s"
+      WRITE_TIMEOUT: "30s"
+      STALE_SESSION_AGE: "24h"
+      # Set UNIFI_URL and UNIFI_API_TOKEN when INTEGRATION_MODE=native
+      # UNIFI_URL: "https://192.168.1.1"
+      # UNIFI_API_TOKEN: ""
+    ports:
+      - "8080:8080"
+    restart: unless-stopped
+
+volumes:
+  pg_data:

@@ -1,0 +1,226 @@
+package domain
+
+import (
+	"time"
+
+	"github.com/google/uuid"
+)
+
+// ──────────────────────────────────────────
+// Users
+// ──────────────────────────────────────────
+
+type UserRole string
+
+const (
+	RoleAdmin    UserRole = "admin"
+	RoleOperator UserRole = "operator"
+)
+
+type User struct {
+	ID           uuid.UUID
+	Name         string
+	Email        string
+	Role         UserRole
+	PasswordHash string
+	CreatedAt    time.Time
+}
+
+// ──────────────────────────────────────────
+// Sites
+// ──────────────────────────────────────────
+
+type Site struct {
+	ID          uuid.UUID
+	Name        string
+	Description string
+	CreatedAt   time.Time
+}
+
+// ──────────────────────────────────────────
+// Gates
+// ──────────────────────────────────────────
+
+type GateDirection string
+
+const (
+	DirectionEntry GateDirection = "entry"
+	DirectionExit  GateDirection = "exit"
+	DirectionBoth  GateDirection = "both"
+)
+
+type GateStatus string
+
+const (
+	GateStatusOnline  GateStatus = "online"
+	GateStatusOffline GateStatus = "offline"
+	GateStatusUnknown GateStatus = "unknown"
+)
+
+type Gate struct {
+	ID            uuid.UUID
+	SiteID        uuid.UUID
+	Name          string
+	UnifiDeviceID string // UniFi Access device reference
+	UnifiDoorID   string // UniFi Access door/relay ID
+	Direction     GateDirection
+	Status        GateStatus
+	CreatedAt     time.Time
+}
+
+// ──────────────────────────────────────────
+// Vehicles
+// ──────────────────────────────────────────
+
+type Vehicle struct {
+	ID           uuid.UUID
+	LicensePlate string
+	OwnerID      *uuid.UUID // nil for transient visitor vehicles
+	CreatedAt    time.Time
+}
+
+// ──────────────────────────────────────────
+// Invitations (visitor pre-authorisation)
+// ──────────────────────────────────────────
+
+type InvitationStatus string
+
+const (
+	InvitationPending  InvitationStatus = "pending"
+	InvitationAccepted InvitationStatus = "accepted"
+	InvitationExpired  InvitationStatus = "expired"
+	InvitationRevoked  InvitationStatus = "revoked"
+)
+
+type Invitation struct {
+	ID           uuid.UUID
+	SiteID       uuid.UUID
+	InviterID    uuid.UUID
+	VisitorName  string
+	VisitorEmail string
+	LicensePlate string // pre-authorised plate
+	ValidFrom    time.Time
+	ValidUntil   time.Time
+	Token        string // secure random token for the accept link
+	Status       InvitationStatus
+	CreatedAt    time.Time
+}
+
+// ──────────────────────────────────────────
+// Bookings
+// ──────────────────────────────────────────
+
+type BookingStatus string
+
+const (
+	BookingConfirmed BookingStatus = "confirmed"
+	BookingCancelled BookingStatus = "cancelled"
+	BookingCompleted BookingStatus = "completed"
+	BookingNoShow    BookingStatus = "no_show"
+)
+
+type Booking struct {
+	ID           uuid.UUID
+	SiteID       uuid.UUID
+	VehicleID    uuid.UUID
+	SpotLabel    string // optional spot / zone label
+	StartAt      time.Time
+	EndAt        time.Time
+	Status       BookingStatus
+	InvitationID *uuid.UUID
+	CreatedAt    time.Time
+}
+
+// ──────────────────────────────────────────
+// Parking sessions
+// ──────────────────────────────────────────
+
+type SessionStatus string
+
+const (
+	SessionActive    SessionStatus = "active"
+	SessionCompleted SessionStatus = "completed"
+)
+
+type SessionSource string
+
+const (
+	SourceLPR     SessionSource = "lpr"
+	SourceManual  SessionSource = "manual"
+	SourceBooking SessionSource = "booking"
+)
+
+type ParkingSession struct {
+	ID             uuid.UUID
+	SiteID         uuid.UUID
+	EntryGateID    uuid.UUID
+	ExitGateID     *uuid.UUID
+	VehicleID      uuid.UUID
+	BookingID      *uuid.UUID
+	InvitationID   *uuid.UUID
+	EntryAt        time.Time
+	ExitAt         *time.Time
+	Status         SessionStatus
+	Source         SessionSource
+	IdempotencyKey string // stable key preventing duplicate sessions per real event
+	CreatedAt      time.Time
+}
+
+// ──────────────────────────────────────────
+// Gate actions
+// ──────────────────────────────────────────
+
+type GateCommand string
+
+const (
+	CommandUnlock GateCommand = "unlock"
+	CommandLock   GateCommand = "lock"
+)
+
+type GateActionStatus string
+
+const (
+	GateActionPending   GateActionStatus = "pending"
+	GateActionSent      GateActionStatus = "sent"
+	GateActionConfirmed GateActionStatus = "confirmed"
+	GateActionFailed    GateActionStatus = "failed"
+)
+
+type GateAction struct {
+	ID            uuid.UUID
+	GateID        uuid.UUID
+	Command       GateCommand
+	Reason        string
+	OperatorID    *uuid.UUID // nil when automated
+	CorrelationID uuid.UUID  // links to an AuditEvent
+	Status        GateActionStatus
+	AttemptCount  int
+	LastError     string
+	CreatedAt     time.Time
+	UpdatedAt     time.Time
+}
+
+// ──────────────────────────────────────────
+// Audit events (append-only)
+// ──────────────────────────────────────────
+
+type AuditActorType string
+
+const (
+	ActorUser   AuditActorType = "user"
+	ActorSystem AuditActorType = "system"
+	ActorUnifi  AuditActorType = "unifi"
+)
+
+type AuditEvent struct {
+	ID            uuid.UUID
+	EntityType    string
+	EntityID      uuid.UUID
+	EventType     string
+	ActorID       *uuid.UUID
+	ActorType     AuditActorType
+	Payload       map[string]any
+	OccurredAt    time.Time
+	SourceSystem  string
+	CorrelationID *uuid.UUID
+}
