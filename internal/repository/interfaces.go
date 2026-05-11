@@ -126,6 +126,7 @@ type VehicleRepository interface {
 	GetByPlate(ctx context.Context, plate string) (*domain.Vehicle, error)
 	// Upsert returns the existing vehicle or creates it; used during LPR ingestion.
 	Upsert(ctx context.Context, plate string, ownerID *uuid.UUID) (*domain.Vehicle, error)
+	UpdateLicensePlate(ctx context.Context, id uuid.UUID, plate string) (*domain.Vehicle, error)
 }
 
 // ──────────────────────────────────────────

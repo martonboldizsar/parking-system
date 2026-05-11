@@ -1,5 +1,5 @@
 <script lang="ts">
-    import { fmtDate, short } from "$lib/utils";
+    import { buildCsvFilename, downloadCsv, fmtDate, short } from "$lib/utils";
 
     let { data } = $props();
 
@@ -20,16 +20,60 @@
     }
 
     const total = $derived(data.audit.length);
+
+    function exportAuditCsv() {
+        const rows = (data.audit as any[]).map((ev) => [
+            ev.ID,
+            ev.OccurredAt,
+            ev.EntityType,
+            ev.EntityID,
+            ev.EventType,
+            ev.ActorType,
+            ev.ActorID ?? "",
+            ev.SourceSystem ?? "",
+            JSON.stringify(ev.Payload ?? {}),
+        ]);
+        const filename = buildCsvFilename("audit-log", {
+            q,
+            entity,
+            event,
+        });
+        downloadCsv(
+            filename,
+            [
+                "event_id",
+                "occurred_at",
+                "entity_type",
+                "entity_id",
+                "event_type",
+                "actor_type",
+                "actor_id",
+                "source_system",
+                "payload",
+            ],
+            rows,
+        );
+    }
 </script>
 
 <svelte:head><title>Audit Log — ParkingOS</title></svelte:head>
 
 <div class="p-6 md:p-8 space-y-5">
-    <div>
-        <h1 class="text-xl font-semibold text-slate-900">Audit Log</h1>
-        <p class="text-sm text-slate-500 mt-0.5">
-            {total} event{total !== 1 ? "s" : ""} (most recent 100)
-        </p>
+    <div class="flex items-center justify-between">
+        <div>
+            <h1 class="text-xl font-semibold text-slate-900">Audit Log</h1>
+            <p class="text-sm text-slate-500 mt-0.5">
+                {total} event{total !== 1 ? "s" : ""} (most recent 100)
+            </p>
+        </div>
+        <button
+            type="button"
+            onclick={exportAuditCsv}
+            disabled={data.audit.length === 0}
+            class="rounded-lg border px-3 py-2 text-sm text-slate-700 hover:bg-slate-50 transition-colors disabled:opacity-40 disabled:cursor-not-allowed"
+        >
+            <i class="ri-file-download-line mr-1"></i>Export CSV
+        </button>
     </div>
 
     <!-- Filters -->

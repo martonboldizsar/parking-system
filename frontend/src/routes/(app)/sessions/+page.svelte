@@ -1,5 +1,7 @@
 <script lang="ts">
     import {
+        buildCsvFilename,
+        downloadCsv,
         fmtDate,
         short,
         statusBadge,
@@ -28,6 +30,41 @@
     const active = $derived(
         data.sessions.filter((s: any) => s.Status === "active").length,
     );
+
+    function exportSessionsCsv() {
+        const rows = (data.sessions as any[]).map((s) => {
+            const base = [
+                s.LicensePlate,
+                siteName(data.sites, s.SiteID),
+                s.EntryAt,
+                s.ExitAt ?? "",
+                s.Source,
+                s.Status,
+            ];
+            if (isAdmin) {
+                base.unshift(s.ID, s.VehicleID);
+            }
+            return base;
+        });
+        const filename = buildCsvFilename("sessions", {
+            site: siteName(data.sites, siteId),
+            status,
+            from,
+            to,
+        });
+        const headers = [
+            "license_plate",
+            "site",
+            "entry_at",
+            "exit_at",
+            "source",
+            "status",
+        ];
+        if (isAdmin) {
+            headers.unshift("session_id", "vehicle_id");
+        }
+        downloadCsv(filename, headers, rows);
+    }
 </script>
 
 <svelte:head><title>Sessions — ParkingOS</title></svelte:head>
@@ -40,6 +77,14 @@
                 {total} shown · {active} active
             </p>
         </div>
+        <button
+            type="button"
+            onclick={exportSessionsCsv}
+            disabled={!siteId || data.sessions.length === 0}
+            class="rounded-lg border px-3 py-2 text-sm text-slate-700 hover:bg-slate-50 transition-colors disabled:opacity-40 disabled:cursor-not-allowed"
+        >
+            <i class="ri-file-download-line mr-1"></i>Export CSV
+        </button>
     </div>
 
     {#if form?.error}
@@ -149,7 +194,9 @@
                         <tr
                             class="border-b bg-slate-50 text-left text-xs font-semibold text-slate-500 uppercase tracking-wide"
                         >
-                            <th class="px-4 py-3">Session ID</th>
+                            {#if isAdmin}
+                                <th class="px-4 py-3">Session ID</th>
+                            {/if}
                             <th class="px-4 py-3">Vehicle</th>
                             <th class="px-4 py-3">Site</th>
                             <th class="px-4 py-3">Entry</th>
@@ -163,11 +210,13 @@
                     <tbody class="divide-y divide-slate-100">
                         {#each data.sessions as s}
                             <tr class="hover:bg-slate-50 transition-colors">
-                                <td
-                                    class="px-4 py-3 font-mono text-xs text-slate-500"
-                                    title={(s as any).ID}
-                                    >{short((s as any).ID)}</td
-                                >
+                                {#if isAdmin}
+                                    <td
+                                        class="px-4 py-3 font-mono text-xs text-slate-500"
+                                        title={(s as any).ID}
+                                        >{short((s as any).ID)}</td
+                                    >
+                                {/if}
                                 <td
                                     class="px-4 py-3 font-mono text-xs text-slate-500"
                                     title={vehicleDisplay(
@@ -262,7 +311,7 @@
                         {:else}
                             <tr>
                                 <td
-                                    colspan="9"
+                                    colspan={isAdmin ? 9 : 8}
                                     class="px-4 py-12 text-center text-slate-400"
                                 >
                                     <i class="ri-car-line text-2xl block mb-2"

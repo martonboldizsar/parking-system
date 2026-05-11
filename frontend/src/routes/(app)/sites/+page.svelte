@@ -1,5 +1,10 @@
 <script lang="ts">
-    import { short, statusBadge } from "$lib/utils";
+    import {
+        buildCsvFilename,
+        downloadCsv,
+        short,
+        statusBadge,
+    } from "$lib/utils";
     import { goto } from "$app/navigation";
     import { page } from "$app/state";
 
@@ -44,6 +49,57 @@
         goto(`/sites?site_id=${id}`, { replaceState: true, noScroll: true });
     }
 
+    function exportSitesCsv() {
+        const rows = (data.sites as any[]).map((site) => {
+            const base = [
+                site.Name,
+                site.Description ?? "",
+                site.TotalSlots ?? 0,
+            ];
+            if (isAdmin) {
+                base.unshift(site.ID);
+            }
+            return base;
+        });
+        const filename = buildCsvFilename("sites", {});
+        const headers = ["name", "description", "total_slots"];
+        if (isAdmin) {
+            headers.unshift("site_id");
+        }
+        downloadCsv(filename, headers, rows);
+    }
+
+    function exportGatesCsv() {
+        const rows = (data.gates as any[]).map((gate) => {
+            const base = [gate.Name, gate.Direction, gate.Status];
+            if (isAdmin) {
+                base.unshift(
+                    gate.ID,
+                    gate.SiteID,
+                    gate.UnifiDeviceID ?? "",
+                    gate.UnifiDoorID,
+                );
+            }
+            return base;
+        });
+        const selectedSiteName = data.sites.find(
+            (s: any) => s.ID === selectedSiteId,
+        )?.Name;
+        const filename = buildCsvFilename("gates", {
+            site: selectedSiteName ?? "selected-site",
+        });
+        const headers = ["name", "direction", "status"];
+        if (isAdmin) {
+            headers.unshift(
+                "gate_id",
+                "site_id",
+                "unifi_device_id",
+                "unifi_door_id",
+            );
+        }
+        downloadCsv(filename, headers, rows);
+    }
+
     // Pre-fill door ID for simulation from first gate
     const firstGateDoorId = $derived(
         data.gates[0] ? (data.gates[0] as any).UnifiDoorID : "",
@@ -63,15 +119,34 @@
 <div class="p-6 md:p-8 space-y-6">
     <div class="flex items-center justify-between">
         <h1 class="text-xl font-semibold text-slate-900">Sites & Gates</h1>
-        {#if isAdmin}
+        <div class="flex items-center gap-2">
             <button
-                onclick={() => (showSiteForm = !showSiteForm)}
-                class="flex items-center gap-2 rounded-lg bg-cyan-600 px-4 py-2 text-sm font-medium text-white hover:bg-cyan-700 transition-colors"
+                type="button"
+                onclick={exportSitesCsv}
+                disabled={data.sites.length === 0}
+                class="rounded-lg border px-3 py-2 text-sm text-slate-700 hover:bg-slate-50 transition-colors disabled:opacity-40 disabled:cursor-not-allowed"
             >
-                <i class={showSiteForm ? "ri-close-line" : "ri-add-line"}></i>
-                {showSiteForm ? "Cancel" : "New Site"}
+                <i class="ri-file-download-line mr-1"></i>Export Sites
             </button>
-        {/if}
+            <button
+                type="button"
+                onclick={exportGatesCsv}
+                disabled={!selectedSiteId || data.gates.length === 0}
+                class="rounded-lg border px-3 py-2 text-sm text-slate-700 hover:bg-slate-50 transition-colors disabled:opacity-40 disabled:cursor-not-allowed"
+            >
+                <i class="ri-file-download-line mr-1"></i>Export Gates
+            </button>
+            {#if isAdmin}
+                <button
+                    onclick={() => (showSiteForm = !showSiteForm)}
+                    class="flex items-center gap-2 rounded-lg bg-cyan-600 px-4 py-2 text-sm font-medium text-white hover:bg-cyan-700 transition-colors"
+                >
+                    <i class={showSiteForm ? "ri-close-line" : "ri-add-line"}
+                    ></i>
+                    {showSiteForm ? "Cancel" : "New Site"}
+                </button>
+            {/if}
+        </div>
     </div>
 
     <!-- Notifications -->
@@ -206,11 +281,13 @@
                                     {(site as any).Description}
                                 </div>
                             {/if}
-                            <div
-                                class="text-xs text-slate-400 mt-0.5 font-mono"
-                            >
-                                {short((site as any).ID)}
-                            </div>
+                            {#if isAdmin}
+                                <div
+                                    class="text-xs text-slate-400 mt-0.5 font-mono"
+                                >
+                                    {short((site as any).ID)}
+                                </div>
+                            {/if}
                         </button>
                     </li>
                 {:else}
@@ -386,7 +463,9 @@
                                     class="border-b bg-slate-50 text-left text-xs font-semibold text-slate-500 uppercase tracking-wide"
                                 >
                                     <th class="px-4 py-3">Name</th>
-                                    <th class="px-4 py-3">Door ID</th>
+                                    {#if isAdmin}
+                                        <th class="px-4 py-3">Door ID</th>
+                                    {/if}
                                     <th class="px-4 py-3">Direction</th>
                                     <th class="px-4 py-3">Status</th>
                                     <th class="px-4 py-3">Actions</th>
@@ -401,10 +480,12 @@
                                             class="px-4 py-3 font-medium text-slate-800"
                                             >{(gate as any).Name}</td
                                         >
-                                        <td
-                                            class="px-4 py-3 font-mono text-xs text-slate-600"
-                                            >{(gate as any).UnifiDoorID}</td
-                                        >
+                                        {#if isAdmin}
+                                            <td
+                                                class="px-4 py-3 font-mono text-xs text-slate-600"
+                                                >{(gate as any).UnifiDoorID}</td
+                                            >
+                                        {/if}
                                         <td class="px-4 py-3">
                                             <span
                                                 class="inline-flex px-2 py-0.5 rounded text-xs bg-slate-100 text-slate-700 font-medium"
@@ -451,7 +532,7 @@
                                 {:else}
                                     <tr>
                                         <td
-                                            colspan="5"
+                                            colspan={isAdmin ? 5 : 4}
                                             class="px-4 py-8 text-center text-slate-400 text-sm"
                                         >
                                             <i
@@ -551,7 +632,7 @@
                                         ></i>Fire Event
                                     </button>
                                 </form>
-                                {#if data.gates.length > 0}
+                                {#if isAdmin && data.gates.length > 0}
                                     <div class="mt-3 text-xs text-slate-500">
                                         Gate door IDs on this site:
                                         {#each data.gates as gate}

@@ -80,3 +80,57 @@ export function siteName(sites: { ID: string; Name: string }[], id: string | nul
     if (!id) return '—';
     return sites.find(s => s.ID === id)?.Name ?? short(id);
 }
+
+type CsvValue = string | number | boolean | null | undefined;
+
+function csvCell(value: CsvValue): string {
+    const normalized = value == null ? '' : String(value);
+    const escaped = normalized.replace(/"/g, '""');
+    return `"${escaped}"`;
+}
+
+export function downloadCsv(filename: string, headers: string[], rows: CsvValue[][]): void {
+    const headerLine = headers.map(csvCell).join(',');
+    const rowLines = rows.map((row) => row.map(csvCell).join(','));
+    const csv = [headerLine, ...rowLines].join('\n');
+
+    const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = filename;
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+    URL.revokeObjectURL(url);
+}
+
+function slugifyFilenamePart(value: string): string {
+    return value
+        .toLowerCase()
+        .trim()
+        .replace(/[^a-z0-9]+/g, '-')
+        .replace(/^-+|-+$/g, '')
+        .slice(0, 24);
+}
+
+export function buildCsvFilename(
+    base: string,
+    filters: Record<string, string | number | boolean | null | undefined>,
+): string {
+    const parts: string[] = [];
+    for (const [key, rawValue] of Object.entries(filters)) {
+        if (rawValue == null) continue;
+        const value = String(rawValue).trim();
+        if (!value) continue;
+        const keySlug = slugifyFilenamePart(key);
+        const valueSlug = slugifyFilenamePart(value);
+        if (!keySlug || !valueSlug) continue;
+        parts.push(`${keySlug}-${valueSlug}`);
+    }
+
+    const date = new Date().toISOString().slice(0, 10);
+    const baseSlug = slugifyFilenamePart(base) || 'export';
+    const filterSuffix = parts.length ? `-${parts.join('-')}` : '';
+    return `${baseSlug}${filterSuffix}-${date}.csv`;
+}

@@ -104,6 +104,9 @@ func (m *testVehicleRepo) Upsert(ctx context.Context, plate string, ownerID *uui
 	}
 	return nil, errors.New("unexpected call to Upsert")
 }
+func (m *testVehicleRepo) UpdateLicensePlate(ctx context.Context, id uuid.UUID, plate string) (*domain.Vehicle, error) {
+	return nil, errors.New("unexpected call to UpdateLicensePlate")
+}
 
 type testSiteRepo struct {
 	getByIDFn func(ctx context.Context, id uuid.UUID) (*domain.Site, error)

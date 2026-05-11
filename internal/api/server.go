@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"strings"
 	"time"
 
 	"parking-system/internal/api/middleware"
@@ -26,10 +27,12 @@ type Services struct {
 	Auth        service.AuthService
 	Sites       service.SiteService
 	Sessions    service.SessionService
+	People      service.PeopleService
 	Bookings    service.BookingService
 	Invitations service.InvitationService
 	Gates       service.GateService
 	Audit       service.AuditService
+	UnifiSync   service.UnifiSyncService
 	// Simulator is optional. When non-nil (noop mode only), dev simulation
 	// endpoints are registered at /api/v1/dev/simulate/*.
 	Simulator LPRSimulator
@@ -71,6 +74,8 @@ func NewRouter(cfg *config.Config, svc Services, log *slog.Logger) http.Handler 
 		r.Post("/api/v1/sessions", startSessionHandler(svc.Sessions))
 		r.Get("/api/v1/sessions/{id}", getSessionHandler(svc.Sessions))
 		r.Patch("/api/v1/sessions/{id}/end", endSessionHandler(svc.Sessions))
+		r.Get("/api/v1/people", listPeopleHandler(svc.People, svc.Sites))
+		r.Patch("/api/v1/people/vehicles/{vehicle_id}/license-plate", updateUserVehiclePlateHandler(svc.People))
 
 		// Bookings
 		r.Get("/api/v1/bookings", listBookingsHandler(svc.Bookings, svc.Sites))
@@ -92,6 +97,11 @@ func NewRouter(cfg *config.Config, svc Services, log *slog.Logger) http.Handler 
 
 		// Audit
 		r.Get("/api/v1/audit", listAuditHandler(svc.Audit))
+
+		if svc.UnifiSync != nil {
+			r.Get("/api/v1/unifi/sync/export", exportUnifiSyncHandler(svc.UnifiSync))
+			r.Post("/api/v1/unifi/sync/import", importUnifiSyncHandler(svc.UnifiSync))
+		}
 
 		// Admin only
 		r.Group(func(r chi.Router) {
@@ -205,6 +215,77 @@ func authorizedSiteSet(ctx context.Context, sites service.SiteService, userID uu
 		set[s.ID] = struct{}{}
 	}
 	return set, nil
+}
+
+func redactInvitationForRole(inv *domain.Invitation, role domain.UserRole) *domain.Invitation {
+	if inv == nil || role == domain.RoleAdmin {
+		return inv
+	}
+	copy := *inv
+	copy.Token = ""
+	return &copy
+}
+
+func redactInvitationListForRole(list []*domain.Invitation, role domain.UserRole) []*domain.Invitation {
+	if role == domain.RoleAdmin {
+		return list
+	}
+	out := make([]*domain.Invitation, 0, len(list))
+	for _, inv := range list {
+		out = append(out, redactInvitationForRole(inv, role))
+	}
+	return out
+}
+
+func redactPeopleForRole(list []*service.PersonRecord, role domain.UserRole) []*service.PersonRecord {
+	if role == domain.RoleAdmin {
+		return list
+	}
+	out := make([]*service.PersonRecord, 0, len(list))
+	for _, person := range list {
+		if person == nil {
+			out = append(out, nil)
+			continue
+		}
+		copy := *person
+		copy.SessionID = uuid.Nil
+		copy.VehicleID = uuid.Nil
+		copy.UserID = nil
+		copy.InvitationID = nil
+		out = append(out, &copy)
+	}
+	return out
+}
+
+func redactVehicleForRole(v *domain.Vehicle, role domain.UserRole) *domain.Vehicle {
+	if v == nil || role == domain.RoleAdmin {
+		return v
+	}
+	copy := *v
+	copy.ID = uuid.Nil
+	copy.OwnerID = nil
+	return &copy
+}
+
+func redactGateForRole(gate *domain.Gate, role domain.UserRole) *domain.Gate {
+	if gate == nil || role == domain.RoleAdmin {
+		return gate
+	}
+	copy := *gate
+	copy.UnifiDeviceID = ""
+	copy.UnifiDoorID = ""
+	return &copy
+}
+
+func redactGateListForRole(list []*domain.Gate, role domain.UserRole) []*domain.Gate {
+	if role == domain.RoleAdmin {
+		return list
+	}
+	out := make([]*domain.Gate, 0, len(list))
+	for _, g := range list {
+		out = append(out, redactGateForRole(g, role))
+	}
+	return out
 }
 
 func httpStatusForError(err error) int {
@@ -573,6 +654,126 @@ func endSessionHandler(sessions service.SessionService) http.HandlerFunc {
 	}
 }
 
+func listPeopleHandler(people service.PeopleService, sites service.SiteService) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		if people == nil {
+			writeError(w, http.StatusNotFound, "people endpoint is not configured")
+			return
+		}
+		role := actorRole(r)
+		if role != domain.RoleAdmin && role != domain.RoleSiteManager {
+			writeError(w, http.StatusForbidden, domain.ErrForbidden.Error())
+			return
+		}
+
+		authorizedSet, err := authorizedSiteSet(r.Context(), sites, actorID(r), role)
+		if err != nil {
+			writeError(w, httpStatusForError(err), err.Error())
+			return
+		}
+
+		var siteID *uuid.UUID
+		if q := strings.TrimSpace(r.URL.Query().Get("site_id")); q != "" {
+			parsed, parseErr := parseUUID(q)
+			if parseErr != nil {
+				writeError(w, http.StatusBadRequest, "invalid site_id")
+				return
+			}
+			siteID = &parsed
+		}
+
+		var status *domain.SessionStatus
+		if q := strings.TrimSpace(r.URL.Query().Get("status")); q != "" {
+			s := domain.SessionStatus(q)
+			if s != domain.SessionActive && s != domain.SessionCompleted {
+				writeError(w, http.StatusBadRequest, "invalid status")
+				return
+			}
+			status = &s
+		}
+
+		var from *time.Time
+		if q := strings.TrimSpace(r.URL.Query().Get("from")); q != "" {
+			t, parseErr := time.Parse(time.RFC3339, q)
+			if parseErr != nil {
+				writeError(w, http.StatusBadRequest, "invalid from; must be RFC3339")
+				return
+			}
+			from = &t
+		}
+
+		var until *time.Time
+		if q := strings.TrimSpace(r.URL.Query().Get("until")); q != "" {
+			t, parseErr := time.Parse(time.RFC3339, q)
+			if parseErr != nil {
+				writeError(w, http.StatusBadRequest, "invalid until; must be RFC3339")
+				return
+			}
+			until = &t
+		}
+
+		list, err := people.ListPeople(r.Context(), service.PeopleFilter{
+			ActorRole:     role,
+			AuthorizedSet: authorizedSet,
+			SiteID:        siteID,
+			Name:          strings.TrimSpace(r.URL.Query().Get("name")),
+			LicensePlate:  strings.TrimSpace(r.URL.Query().Get("license_plate")),
+			Status:        status,
+			From:          from,
+			Until:         until,
+			Limit:         200,
+		})
+		if err != nil {
+			writeError(w, httpStatusForError(err), err.Error())
+			return
+		}
+
+		writeJSON(w, http.StatusOK, list)
+	}
+}
+
+func updateUserVehiclePlateHandler(people service.PeopleService) http.HandlerFunc {
+	type request struct {
+		LicensePlate string `json:"license_plate"`
+	}
+	return func(w http.ResponseWriter, r *http.Request) {
+		if people == nil {
+			writeError(w, http.StatusNotFound, "people endpoint is not configured")
+			return
+		}
+		role := actorRole(r)
+		if role != domain.RoleAdmin && role != domain.RoleSiteManager && role != domain.RoleUser {
+			writeError(w, http.StatusForbidden, domain.ErrForbidden.Error())
+			return
+		}
+
+		vehicleID, err := parseUUID(chi.URLParam(r, "vehicle_id"))
+		if err != nil {
+			writeError(w, http.StatusBadRequest, "invalid vehicle id")
+			return
+		}
+
+		var req request
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			writeError(w, http.StatusBadRequest, "invalid request body")
+			return
+		}
+
+		vehicle, err := people.UpdateUserVehiclePlate(r.Context(), service.UpdateUserVehiclePlateRequest{
+			VehicleID:    vehicleID,
+			LicensePlate: req.LicensePlate,
+			ActorID:      actorID(r),
+			ActorRole:    role,
+		})
+		if err != nil {
+			writeError(w, httpStatusForError(err), err.Error())
+			return
+		}
+
+		writeJSON(w, http.StatusOK, redactVehicleForRole(vehicle, role))
+	}
+}
+
 // ── bookings ──────────────────────────────
 
 func listBookingsHandler(bookings service.BookingService, sites service.SiteService) http.HandlerFunc {
@@ -699,7 +900,7 @@ func listInvitationsHandler(invitations service.InvitationService) http.HandlerF
 			writeError(w, http.StatusInternalServerError, err.Error())
 			return
 		}
-		writeJSON(w, http.StatusOK, list)
+		writeJSON(w, http.StatusOK, redactInvitationListForRole(list, actorRole(r)))
 	}
 }
 
@@ -732,7 +933,7 @@ func createInvitationHandler(invitations service.InvitationService) http.Handler
 			writeError(w, httpStatusForError(err), err.Error())
 			return
 		}
-		writeJSON(w, http.StatusCreated, inv)
+		writeJSON(w, http.StatusCreated, redactInvitationForRole(inv, actorRole(r)))
 	}
 }
 
@@ -748,7 +949,7 @@ func getInvitationHandler(invitations service.InvitationService) http.HandlerFun
 			writeError(w, httpStatusForError(err), err.Error())
 			return
 		}
-		writeJSON(w, http.StatusOK, inv)
+		writeJSON(w, http.StatusOK, redactInvitationForRole(inv, actorRole(r)))
 	}
 }
 
@@ -775,7 +976,7 @@ func acceptInvitationHandler(invitations service.InvitationService) http.Handler
 			writeError(w, httpStatusForError(err), err.Error())
 			return
 		}
-		writeJSON(w, http.StatusOK, inv)
+		writeJSON(w, http.StatusOK, redactInvitationForRole(inv, domain.RoleVisitor))
 	}
 }
 
@@ -823,7 +1024,7 @@ func createGateHandler(gates service.GateService, sites service.SiteService) htt
 			writeError(w, httpStatusForError(err), err.Error())
 			return
 		}
-		writeJSON(w, http.StatusCreated, gate)
+		writeJSON(w, http.StatusCreated, redactGateForRole(gate, actorRole(r)))
 	}
 }
 
@@ -849,7 +1050,7 @@ func listGatesHandler(gates service.GateService, sites service.SiteService) http
 			writeError(w, http.StatusInternalServerError, err.Error())
 			return
 		}
-		writeJSON(w, http.StatusOK, list)
+		writeJSON(w, http.StatusOK, redactGateListForRole(list, actorRole(r)))
 	}
 }
 
@@ -865,7 +1066,7 @@ func getGateHandler(gates service.GateService) http.HandlerFunc {
 			writeError(w, httpStatusForError(err), err.Error())
 			return
 		}
-		writeJSON(w, http.StatusOK, gate)
+		writeJSON(w, http.StatusOK, redactGateForRole(gate, actorRole(r)))
 	}
 }
 
@@ -911,6 +1112,62 @@ func listAuditHandler(audit service.AuditService) http.HandlerFunc {
 			return
 		}
 		writeJSON(w, http.StatusOK, list)
+	}
+}
+
+func exportUnifiSyncHandler(sync service.UnifiSyncService) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		if actorRole(r) != domain.RoleAdmin {
+			writeError(w, http.StatusForbidden, domain.ErrForbidden.Error())
+			return
+		}
+
+		var from *time.Time
+		var to *time.Time
+		if q := r.URL.Query().Get("from"); q != "" {
+			t, err := time.Parse(time.RFC3339, q)
+			if err != nil {
+				writeError(w, http.StatusBadRequest, "invalid from; must be RFC3339")
+				return
+			}
+			from = &t
+		}
+		if q := r.URL.Query().Get("to"); q != "" {
+			t, err := time.Parse(time.RFC3339, q)
+			if err != nil {
+				writeError(w, http.StatusBadRequest, "invalid to; must be RFC3339")
+				return
+			}
+			to = &t
+		}
+
+		snapshot, err := sync.ExportSnapshot(r.Context(), service.UnifiExportRequest{From: from, To: to})
+		if err != nil {
+			writeError(w, httpStatusForError(err), err.Error())
+			return
+		}
+		writeJSON(w, http.StatusOK, snapshot)
+	}
+}
+
+func importUnifiSyncHandler(sync service.UnifiSyncService) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		if actorRole(r) != domain.RoleAdmin {
+			writeError(w, http.StatusForbidden, domain.ErrForbidden.Error())
+			return
+		}
+
+		var snapshot service.UnifiSnapshot
+		if err := json.NewDecoder(r.Body).Decode(&snapshot); err != nil {
+			writeError(w, http.StatusBadRequest, "invalid request body")
+			return
+		}
+		res, err := sync.ImportSnapshot(r.Context(), snapshot)
+		if err != nil {
+			writeError(w, httpStatusForError(err), err.Error())
+			return
+		}
+		writeJSON(w, http.StatusOK, res)
 	}
 }
 

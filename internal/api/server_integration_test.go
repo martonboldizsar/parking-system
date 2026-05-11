@@ -903,3 +903,268 @@ func TestOperatorCanSimulateLPR(t *testing.T) {
 type noopSimulator struct{}
 
 func (n *noopSimulator) SendLPR(plate, direction, unifiDoorID string) {}
+
+type fakePeopleService struct {
+	lastReq service.PeopleFilter
+	list    []*service.PersonRecord
+
+	lastPlateReq service.UpdateUserVehiclePlateRequest
+	updated      *domain.Vehicle
+}
+
+func (f *fakePeopleService) ListPeople(ctx context.Context, req service.PeopleFilter) ([]*service.PersonRecord, error) {
+	f.lastReq = req
+	if f.list != nil {
+		return f.list, nil
+	}
+	return []*service.PersonRecord{}, nil
+}
+
+func (f *fakePeopleService) UpdateUserVehiclePlate(ctx context.Context, req service.UpdateUserVehiclePlateRequest) (*domain.Vehicle, error) {
+	f.lastPlateReq = req
+	if req.ActorRole != domain.RoleAdmin && req.ActorRole != domain.RoleSiteManager && req.ActorRole != domain.RoleUser {
+		return nil, domain.ErrForbidden
+	}
+	if f.updated != nil {
+		return f.updated, nil
+	}
+	ownerID := uuid.New()
+	return &domain.Vehicle{ID: req.VehicleID, LicensePlate: req.LicensePlate, OwnerID: &ownerID, CreatedAt: time.Now().UTC()}, nil
+}
+
+func TestAdminCanListPeople(t *testing.T) {
+	secret := "test-secret"
+	adminID := uuid.New()
+	siteID := uuid.New()
+
+	fakeSites := newFakeSiteService()
+	fakeSites.sites[siteID] = &domain.Site{ID: siteID, Name: "HQ", TotalSlots: 10, CreatedAt: time.Now().UTC()}
+
+	fakePeople := &fakePeopleService{list: []*service.PersonRecord{{
+		SessionID:     uuid.New(),
+		SiteID:        siteID,
+		VehicleID:     uuid.New(),
+		Type:          service.PersonTypeVisitor,
+		Name:          "Visitor One",
+		LicensePlate:  "ABC-123",
+		EntryAt:       time.Now().UTC(),
+		SessionStatus: domain.SessionActive,
+		SessionSource: domain.SourceLPR,
+	}}}
+
+	router := NewRouter(&config.Config{JWTSecret: secret}, Services{Sites: fakeSites, People: fakePeople}, slog.Default())
+	adminToken := makeJWT(t, secret, adminID, domain.RoleAdmin)
+
+	resp := doJSONRequest(t, router, http.MethodGet, "/api/v1/people?name=visitor&license_plate=ABC&status=active", adminToken, nil)
+	if resp.Code != http.StatusOK {
+		t.Fatalf("expected 200, got %d body=%s", resp.Code, resp.Body.String())
+	}
+	if !bytes.Contains(resp.Body.Bytes(), []byte(`"name":"Visitor One"`)) {
+		t.Fatalf("expected people payload, got %s", resp.Body.String())
+	}
+	if fakePeople.lastReq.Name != "visitor" {
+		t.Fatalf("expected name filter to pass through, got %q", fakePeople.lastReq.Name)
+	}
+	if fakePeople.lastReq.LicensePlate != "ABC" {
+		t.Fatalf("expected license plate filter to pass through, got %q", fakePeople.lastReq.LicensePlate)
+	}
+	if fakePeople.lastReq.Status == nil || *fakePeople.lastReq.Status != domain.SessionActive {
+		t.Fatalf("expected status active, got %+v", fakePeople.lastReq.Status)
+	}
+}
+
+func TestSiteManagerCanListPeopleForAssignedSite(t *testing.T) {
+	secret := "test-secret"
+	managerID := uuid.New()
+	siteID := uuid.New()
+
+	fakeSites := newFakeSiteService()
+	fakeSites.sites[siteID] = &domain.Site{ID: siteID, Name: "Harbor", TotalSlots: 12, CreatedAt: time.Now().UTC()}
+	fakeSites.authorizedBySite[siteID] = map[uuid.UUID]bool{managerID: true}
+
+	fakePeople := &fakePeopleService{}
+	router := NewRouter(&config.Config{JWTSecret: secret}, Services{Sites: fakeSites, People: fakePeople}, slog.Default())
+	managerToken := makeJWT(t, secret, managerID, domain.RoleSiteManager)
+
+	resp := doJSONRequest(t, router, http.MethodGet, "/api/v1/people?site_id="+siteID.String(), managerToken, nil)
+	if resp.Code != http.StatusOK {
+		t.Fatalf("expected 200, got %d body=%s", resp.Code, resp.Body.String())
+	}
+	if fakePeople.lastReq.SiteID == nil || *fakePeople.lastReq.SiteID != siteID {
+		t.Fatalf("expected site_id filter to pass through, got %+v", fakePeople.lastReq.SiteID)
+	}
+}
+
+func TestUserCannotListPeople(t *testing.T) {
+	secret := "test-secret"
+	userID := uuid.New()
+
+	router := NewRouter(&config.Config{JWTSecret: secret}, Services{Sites: newFakeSiteService(), People: &fakePeopleService{}}, slog.Default())
+	userToken := makeJWT(t, secret, userID, domain.RoleUser)
+
+	resp := doJSONRequest(t, router, http.MethodGet, "/api/v1/people", userToken, nil)
+	if resp.Code != http.StatusForbidden {
+		t.Fatalf("expected 403, got %d body=%s", resp.Code, resp.Body.String())
+	}
+}
+
+func TestUserCanUpdateOwnVehiclePlate(t *testing.T) {
+	secret := "test-secret"
+	userID := uuid.New()
+	vehicleID := uuid.New()
+
+	fakePeople := &fakePeopleService{}
+	router := NewRouter(&config.Config{JWTSecret: secret}, Services{Sites: newFakeSiteService(), People: fakePeople}, slog.Default())
+	userToken := makeJWT(t, secret, userID, domain.RoleUser)
+
+	resp := doJSONRequest(
+		t,
+		router,
+		http.MethodPatch,
+		"/api/v1/people/vehicles/"+vehicleID.String()+"/license-plate",
+		userToken,
+		map[string]any{"license_plate": "NEW-123"},
+	)
+	if resp.Code != http.StatusOK {
+		t.Fatalf("expected 200, got %d body=%s", resp.Code, resp.Body.String())
+	}
+	if fakePeople.lastPlateReq.VehicleID != vehicleID {
+		t.Fatalf("expected vehicle id %s, got %s", vehicleID, fakePeople.lastPlateReq.VehicleID)
+	}
+	if fakePeople.lastPlateReq.LicensePlate != "NEW-123" {
+		t.Fatalf("expected license_plate NEW-123, got %q", fakePeople.lastPlateReq.LicensePlate)
+	}
+	if fakePeople.lastPlateReq.ActorRole != domain.RoleUser {
+		t.Fatalf("expected actor role user, got %s", fakePeople.lastPlateReq.ActorRole)
+	}
+}
+
+func TestOperatorCannotUpdateUserVehiclePlate(t *testing.T) {
+	secret := "test-secret"
+	opID := uuid.New()
+	vehicleID := uuid.New()
+
+	router := NewRouter(&config.Config{JWTSecret: secret}, Services{Sites: newFakeSiteService(), People: &fakePeopleService{}}, slog.Default())
+	opToken := makeJWT(t, secret, opID, domain.RoleOperator)
+
+	resp := doJSONRequest(
+		t,
+		router,
+		http.MethodPatch,
+		"/api/v1/people/vehicles/"+vehicleID.String()+"/license-plate",
+		opToken,
+		map[string]any{"license_plate": "NEW-123"},
+	)
+	if resp.Code != http.StatusForbidden {
+		t.Fatalf("expected 403, got %d body=%s", resp.Code, resp.Body.String())
+	}
+}
+
+type fakeUnifiSyncService struct {
+	exportSnapshot *service.UnifiSnapshot
+	importResult   *service.UnifiImportResult
+
+	lastExportReq service.UnifiExportRequest
+	lastImport    *service.UnifiSnapshot
+}
+
+func (f *fakeUnifiSyncService) ExportSnapshot(ctx context.Context, req service.UnifiExportRequest) (*service.UnifiSnapshot, error) {
+	f.lastExportReq = req
+	if f.exportSnapshot != nil {
+		return f.exportSnapshot, nil
+	}
+	return &service.UnifiSnapshot{GeneratedAt: time.Now().UTC()}, nil
+}
+
+func (f *fakeUnifiSyncService) ImportSnapshot(ctx context.Context, snapshot service.UnifiSnapshot) (*service.UnifiImportResult, error) {
+	copy := snapshot
+	f.lastImport = &copy
+	if f.importResult != nil {
+		return f.importResult, nil
+	}
+	return &service.UnifiImportResult{}, nil
+}
+
+func TestAdminCanExportUnifiSyncSnapshot(t *testing.T) {
+	secret := "test-secret"
+	adminID := uuid.New()
+
+	fakeSync := &fakeUnifiSyncService{
+		exportSnapshot: &service.UnifiSnapshot{
+			GeneratedAt: time.Now().UTC(),
+			Users:       []service.UnifiUser{{Email: "admin@example.com", Role: domain.RoleAdmin}},
+		},
+	}
+	router := NewRouter(&config.Config{JWTSecret: secret}, Services{Sites: newFakeSiteService(), UnifiSync: fakeSync}, slog.Default())
+	adminToken := makeJWT(t, secret, adminID, domain.RoleAdmin)
+
+	resp := doJSONRequest(t, router, http.MethodGet, "/api/v1/unifi/sync/export", adminToken, nil)
+	if resp.Code != http.StatusOK {
+		t.Fatalf("expected 200, got %d body=%s", resp.Code, resp.Body.String())
+	}
+	if !bytes.Contains(resp.Body.Bytes(), []byte(`"users"`)) {
+		t.Fatalf("expected users in snapshot body, got %s", resp.Body.String())
+	}
+}
+
+func TestUserCannotExportUnifiSyncSnapshot(t *testing.T) {
+	secret := "test-secret"
+	userID := uuid.New()
+
+	router := NewRouter(&config.Config{JWTSecret: secret}, Services{Sites: newFakeSiteService(), UnifiSync: &fakeUnifiSyncService{}}, slog.Default())
+	userToken := makeJWT(t, secret, userID, domain.RoleUser)
+
+	resp := doJSONRequest(t, router, http.MethodGet, "/api/v1/unifi/sync/export", userToken, nil)
+	if resp.Code != http.StatusForbidden {
+		t.Fatalf("expected 403, got %d body=%s", resp.Code, resp.Body.String())
+	}
+}
+
+func TestAdminCanImportUnifiSyncSnapshot(t *testing.T) {
+	secret := "test-secret"
+	adminID := uuid.New()
+
+	fakeSync := &fakeUnifiSyncService{
+		importResult: &service.UnifiImportResult{UsersCreated: 1, InvitationsCreated: 2},
+	}
+	router := NewRouter(&config.Config{JWTSecret: secret}, Services{Sites: newFakeSiteService(), UnifiSync: fakeSync}, slog.Default())
+	adminToken := makeJWT(t, secret, adminID, domain.RoleAdmin)
+
+	body := map[string]any{
+		"generated_at": time.Now().UTC().Format(time.RFC3339),
+		"users": []map[string]any{{
+			"name":  "Synced Visitor",
+			"email": "visitor.sync@example.com",
+			"role":  "visitor",
+		}},
+	}
+
+	resp := doJSONRequest(t, router, http.MethodPost, "/api/v1/unifi/sync/import", adminToken, body)
+	if resp.Code != http.StatusOK {
+		t.Fatalf("expected 200, got %d body=%s", resp.Code, resp.Body.String())
+	}
+	if fakeSync.lastImport == nil || len(fakeSync.lastImport.Users) != 1 {
+		t.Fatalf("expected import payload to be captured, got %+v", fakeSync.lastImport)
+	}
+	if !bytes.Contains(resp.Body.Bytes(), []byte(`"users_created":1`)) {
+		t.Fatalf("expected import result in body, got %s", resp.Body.String())
+	}
+}
+
+func TestImportUnifiSyncSnapshotRejectsInvalidBody(t *testing.T) {
+	secret := "test-secret"
+	adminID := uuid.New()
+
+	router := NewRouter(&config.Config{JWTSecret: secret}, Services{Sites: newFakeSiteService(), UnifiSync: &fakeUnifiSyncService{}}, slog.Default())
+	adminToken := makeJWT(t, secret, adminID, domain.RoleAdmin)
+
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/unifi/sync/import", bytes.NewBufferString("{bad json"))
+	req.Header.Set("Authorization", "Bearer "+adminToken)
+	req.Header.Set("Content-Type", "application/json")
+	rr := httptest.NewRecorder()
+	router.ServeHTTP(rr, req)
+
+	if rr.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400, got %d body=%s", rr.Code, rr.Body.String())
+	}
+}

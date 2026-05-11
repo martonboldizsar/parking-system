@@ -1,5 +1,12 @@
 <script lang="ts">
-    import { fmtDate, short, statusBadge, siteName } from "$lib/utils";
+    import {
+        buildCsvFilename,
+        downloadCsv,
+        fmtDate,
+        short,
+        statusBadge,
+        siteName,
+    } from "$lib/utils";
 
     let { data, form } = $props();
     const role = $derived((data as any).role ?? "");
@@ -24,6 +31,44 @@
     let newSiteId = $state("");
 
     const total = $derived(data.invitations.length);
+
+    function exportInvitationsCsv() {
+        const rows = (data.invitations as any[]).map((inv) => {
+            const base = [
+                inv.LicensePlate,
+                inv.VisitorName ?? "",
+                inv.VisitorEmail ?? "",
+                siteName(data.sites, inv.SiteID),
+                inv.ValidFrom,
+                inv.ValidUntil,
+                inv.Status,
+            ];
+            if (role === "admin") {
+                base.unshift(inv.ID);
+                base.push(inv.Token ?? "");
+            }
+            return base;
+        });
+        const filename = buildCsvFilename("invitations", {
+            site: siteName(data.sites, siteId),
+            q,
+            status,
+        });
+        const headers = [
+            "license_plate",
+            "visitor_name",
+            "visitor_email",
+            "site",
+            "valid_from",
+            "valid_until",
+            "status",
+        ];
+        if (role === "admin") {
+            headers.unshift("invitation_id");
+            headers.push("token");
+        }
+        downloadCsv(filename, headers, rows);
+    }
 
     function acceptLink(token: string) {
         return `${typeof window !== "undefined" ? window.location.origin : ""}/api/v1/invitations/accept/${token}`;
@@ -59,15 +104,25 @@
                 {total} result{total !== 1 ? "s" : ""}
             </p>
         </div>
-        {#if canCreate}
+        <div class="flex items-center gap-2">
             <button
-                onclick={() => (showCreate = !showCreate)}
-                class="flex items-center gap-2 rounded-lg bg-cyan-600 px-4 py-2 text-sm font-medium text-white hover:bg-cyan-700 transition-colors"
+                type="button"
+                onclick={exportInvitationsCsv}
+                disabled={!siteId || data.invitations.length === 0}
+                class="rounded-lg border px-3 py-2 text-sm text-slate-700 hover:bg-slate-50 transition-colors disabled:opacity-40 disabled:cursor-not-allowed"
             >
-                <i class={showCreate ? "ri-close-line" : "ri-add-line"}></i>
-                {showCreate ? "Cancel" : "New Invitation"}
+                <i class="ri-file-download-line mr-1"></i>Export CSV
             </button>
-        {/if}
+            {#if canCreate}
+                <button
+                    onclick={() => (showCreate = !showCreate)}
+                    class="flex items-center gap-2 rounded-lg bg-cyan-600 px-4 py-2 text-sm font-medium text-white hover:bg-cyan-700 transition-colors"
+                >
+                    <i class={showCreate ? "ri-close-line" : "ri-add-line"}></i>
+                    {showCreate ? "Cancel" : "New Invitation"}
+                </button>
+            {/if}
+        </div>
     </div>
 
     <!-- Notification -->
@@ -78,7 +133,7 @@
             <i class="ri-error-warning-line mr-1"></i>{form.error}
         </div>
     {/if}
-    {#if form?.ok && form?.token}
+    {#if form?.ok && form?.token && role === "admin"}
         <div
             class="rounded-lg bg-green-50 border border-green-200 px-4 py-3 text-sm text-green-800"
         >
@@ -87,6 +142,13 @@
             <code class="ml-1 font-mono bg-green-100 px-1 rounded"
                 >{form.token}</code
             >
+        </div>
+    {/if}
+    {#if form?.ok && role !== "admin"}
+        <div
+            class="rounded-lg bg-green-50 border border-green-200 px-4 py-3 text-sm text-green-800"
+        >
+            <i class="ri-checkbox-circle-line mr-1"></i>Invitation created.
         </div>
     {/if}
 
@@ -296,7 +358,9 @@
                             <th class="px-4 py-3">Valid From</th>
                             <th class="px-4 py-3">Valid Until</th>
                             <th class="px-4 py-3">Status</th>
-                            <th class="px-4 py-3">Token</th>
+                            {#if role === "admin"}
+                                <th class="px-4 py-3">Token</th>
+                            {/if}
                             <th class="px-4 py-3">Actions</th>
                         </tr>
                     </thead>
@@ -338,18 +402,21 @@
                                         {(inv as any).Status}
                                     </span>
                                 </td>
-                                <td class="px-4 py-3">
-                                    {#if (inv as any).Token}
-                                        <span
-                                            class="font-mono text-xs text-slate-500"
-                                            title={(inv as any).Token}
-                                        >
-                                            {short((inv as any).Token)}
-                                        </span>
-                                    {:else}
-                                        <span class="text-slate-300">—</span>
-                                    {/if}
-                                </td>
+                                {#if role === "admin"}
+                                    <td class="px-4 py-3">
+                                        {#if (inv as any).Token}
+                                            <span
+                                                class="font-mono text-xs text-slate-500"
+                                                title={(inv as any).Token}
+                                            >
+                                                {short((inv as any).Token)}
+                                            </span>
+                                        {:else}
+                                            <span class="text-slate-300">—</span
+                                            >
+                                        {/if}
+                                    </td>
+                                {/if}
                                 <td class="px-4 py-3">
                                     {#if canCreate && (inv as any).Status === "pending"}
                                         <form method="POST" action="?/revoke">
@@ -375,7 +442,7 @@
                         {:else}
                             <tr>
                                 <td
-                                    colspan="8"
+                                    colspan={role === "admin" ? 8 : 7}
                                     class="px-4 py-12 text-center text-slate-400"
                                 >
                                     <i

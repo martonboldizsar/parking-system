@@ -162,6 +162,17 @@ func (r *VehicleRepo) Upsert(ctx context.Context, plate string, ownerID *uuid.UU
 	return scanVehicle(row)
 }
 
+func (r *VehicleRepo) UpdateLicensePlate(ctx context.Context, id uuid.UUID, plate string) (*domain.Vehicle, error) {
+	row := r.db.QueryRow(ctx, `
+		UPDATE vehicles
+		SET license_plate = $1
+		WHERE id = $2
+		RETURNING id,license_plate,owner_id,created_at`,
+		plate, id,
+	)
+	return scanVehicle(row)
+}
+
 // ── scan helpers ──────────────────────────
 
 // bookingScanner abstracts pgx.Row and pgx.Rows so scan helpers can be reused.

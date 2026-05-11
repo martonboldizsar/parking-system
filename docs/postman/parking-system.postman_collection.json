@@ -33,6 +33,14 @@
         {
             "key": "invitationId",
             "value": ""
+        },
+        {
+            "key": "syncFrom",
+            "value": ""
+        },
+        {
+            "key": "syncTo",
+            "value": ""
         }
     ],
     "auth": {
@@ -415,6 +423,58 @@
                     "request": {
                         "method": "GET",
                         "url": "{{baseUrl}}/api/v1/audit"
+                    }
+                }
+            ]
+        },
+        {
+            "name": "UniFi Sync",
+            "description": "Bidirectional sync contract between Parking System and UniFi-side integrators.",
+            "item": [
+                {
+                    "name": "Export Sync Snapshot",
+                    "request": {
+                        "method": "GET",
+                        "url": {
+                            "raw": "{{baseUrl}}/api/v1/unifi/sync/export?from={{syncFrom}}&to={{syncTo}}",
+                            "host": [
+                                "{{baseUrl}}"
+                            ],
+                            "path": [
+                                "api",
+                                "v1",
+                                "unifi",
+                                "sync",
+                                "export"
+                            ],
+                            "query": [
+                                {
+                                    "key": "from",
+                                    "value": "{{syncFrom}}"
+                                },
+                                {
+                                    "key": "to",
+                                    "value": "{{syncTo}}"
+                                }
+                            ]
+                        }
+                    }
+                },
+                {
+                    "name": "Import Sync Snapshot",
+                    "request": {
+                        "method": "POST",
+                        "url": "{{baseUrl}}/api/v1/unifi/sync/import",
+                        "header": [
+                            {
+                                "key": "Content-Type",
+                                "value": "application/json"
+                            }
+                        ],
+                        "body": {
+                            "mode": "raw",
+                            "raw": "{\n  \"generated_at\": \"2026-05-11T10:00:00Z\",\n  \"users\": [\n    {\n      \"name\": \"Visitor Synced From Unifi\",\n      \"email\": \"visitor.sync@example.com\",\n      \"role\": \"visitor\"\n    }\n  ],\n  \"sites\": [\n    {\n      \"name\": \"Downtown Parking\",\n      \"total_slots\": 20\n    }\n  ],\n  \"authorizations\": [\n    {\n      \"user_email\": \"visitor.sync@example.com\",\n      \"site_name\": \"Downtown Parking\",\n      \"kind\": \"site_authorization\"\n    }\n  ],\n  \"invitations\": [\n    {\n      \"site_name\": \"Downtown Parking\",\n      \"inviter_email\": \"admin@example.com\",\n      \"visitor_name\": \"Visitor Synced From Unifi\",\n      \"visitor_email\": \"visitor.sync@example.com\",\n      \"license_plate\": \"SYNC-123\",\n      \"valid_from\": \"2026-05-11T11:00:00Z\",\n      \"valid_until\": \"2026-05-11T20:00:00Z\",\n      \"token\": \"unifi-sync-token-1\",\n      \"status\": \"pending\",\n      \"created_at\": \"2026-05-11T10:00:00Z\"\n    }\n  ],\n  \"bookings\": [],\n  \"sessions\": [],\n  \"audit\": []\n}"
+                        }
                     }
                 }
             ]

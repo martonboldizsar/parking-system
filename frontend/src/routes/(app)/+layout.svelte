@@ -40,6 +40,14 @@
             });
         }
 
+        if (role === "admin" || role === "site_manager") {
+            items.push({
+                href: "/people",
+                label: "Users & Visitors",
+                icon: "ri-team-line",
+            });
+        }
+
         if (role === "user") {
             items.push({
                 href: "/mysites",

@@ -1,5 +1,7 @@
 <script lang="ts">
     import {
+        buildCsvFilename,
+        downloadCsv,
         fmtDate,
         short,
         statusBadge,
@@ -10,6 +12,11 @@
 
     let { data, form } = $props();
     const isAdmin = $derived((data as any).role === "admin");
+    const canUpdatePlates = $derived(
+        (data as any).role === "admin" ||
+            (data as any).role === "site_manager" ||
+            (data as any).role === "user",
+    );
 
     let q = $state("");
     let status = $state("");
@@ -57,6 +64,42 @@
         const select = event.currentTarget as HTMLSelectElement | null;
         select?.form?.requestSubmit();
     }
+
+    function exportBookingsCsv() {
+        const rows = (data.bookings as any[]).map((b) => {
+            const base = [
+                b.LicensePlate,
+                siteName(data.sites, b.SiteID),
+                b.SpotLabel ?? "",
+                b.StartAt,
+                b.EndAt,
+                b.Status,
+            ];
+            if (isAdmin) {
+                base.unshift(b.ID, b.VehicleID);
+            }
+            return base;
+        });
+        const filename = buildCsvFilename("bookings", {
+            site: siteName(data.sites, siteId),
+            q,
+            status,
+            from,
+            to,
+        });
+        const headers = [
+            "license_plate",
+            "site",
+            "spot_label",
+            "start_at",
+            "end_at",
+            "status",
+        ];
+        if (isAdmin) {
+            headers.unshift("booking_id", "vehicle_id");
+        }
+        downloadCsv(filename, headers, rows);
+    }
 </script>
 
 <svelte:head><title>Bookings — ParkingOS</title></svelte:head>
@@ -69,7 +112,30 @@
                 {total} result{total !== 1 ? "s" : ""}
             </p>
         </div>
+        <button
+            type="button"
+            onclick={exportBookingsCsv}
+            disabled={!siteId || data.bookings.length === 0}
+            class="rounded-lg border px-3 py-2 text-sm text-slate-700 hover:bg-slate-50 transition-colors disabled:opacity-40 disabled:cursor-not-allowed"
+        >
+            <i class="ri-file-download-line mr-1"></i>Export CSV
+        </button>
     </div>
+
+    {#if form?.error}
+        <div
+            class="rounded-lg bg-red-50 border border-red-200 px-4 py-3 text-sm text-red-700"
+        >
+            <i class="ri-error-warning-line mr-1"></i>{form.error}
+        </div>
+    {/if}
+    {#if form?.ok && form?.action === "updatePlate"}
+        <div
+            class="rounded-lg bg-green-50 border border-green-200 px-4 py-3 text-sm text-green-800"
+        >
+            <i class="ri-checkbox-circle-line mr-1"></i>License plate updated.
+        </div>
+    {/if}
 
     <div class="grid lg:grid-cols-3 gap-5">
         <div class="bg-white rounded-xl border shadow-sm p-4 space-y-3">
@@ -205,7 +271,9 @@
                                 </div>
                                 <div class="text-slate-400">
                                     for {(b as any).UserName ||
-                                        short((b as any).UserID)}
+                                        (isAdmin
+                                            ? short((b as any).UserID)
+                                            : "assigned user")}
                                 </div>
                             </li>
                         {:else}
@@ -265,7 +333,7 @@
                     type="text"
                     name="q"
                     bind:value={q}
-                    placeholder="A-42, plate, or vehicle ID…"
+                    placeholder="A-42 or plate…"
                     class="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-cyan-500"
                 />
             </div>
@@ -366,7 +434,9 @@
                         <tr
                             class="border-b bg-slate-50 text-left text-xs font-semibold text-slate-500 uppercase tracking-wide"
                         >
-                            <th class="px-4 py-3">ID</th>
+                            {#if isAdmin}
+                                <th class="px-4 py-3">ID</th>
+                            {/if}
                             <th class="px-4 py-3">Vehicle</th>
                             <th class="px-4 py-3">Site</th>
                             <th class="px-4 py-3">Spot</th>
@@ -380,11 +450,13 @@
                     <tbody class="divide-y divide-slate-100">
                         {#each data.bookings as b}
                             <tr class="hover:bg-slate-50 transition-colors">
-                                <td
-                                    class="px-4 py-3 font-mono text-xs text-slate-500"
-                                    title={(b as any).ID}
-                                    >{short((b as any).ID)}</td
-                                >
+                                {#if isAdmin}
+                                    <td
+                                        class="px-4 py-3 font-mono text-xs text-slate-500"
+                                        title={(b as any).ID}
+                                        >{short((b as any).ID)}</td
+                                    >
+                                {/if}
                                 <td
                                     class="px-4 py-3 font-mono text-xs text-slate-500"
                                     title={vehicleDisplay(
@@ -444,7 +516,34 @@
                                         {(b as any).Status}
                                     </span>
                                 </td>
-                                <td class="px-4 py-3">
+                                <td class="px-4 py-3 space-y-2">
+                                    {#if canUpdatePlates}
+                                        <form
+                                            method="POST"
+                                            action="?/updatePlate"
+                                            class="flex items-center gap-1"
+                                        >
+                                            <input
+                                                type="hidden"
+                                                name="vehicle_id"
+                                                value={(b as any).VehicleID}
+                                            />
+                                            <input
+                                                type="text"
+                                                name="license_plate"
+                                                value={(b as any).LicensePlate}
+                                                class="w-28 rounded border border-slate-300 px-2 py-1 text-xs focus:outline-none focus:ring-2 focus:ring-cyan-500"
+                                                aria-label="New license plate"
+                                            />
+                                            <button
+                                                type="submit"
+                                                class="text-xs rounded-lg border border-cyan-300 text-cyan-700 px-2 py-1 hover:bg-cyan-50 transition-colors"
+                                            >
+                                                Update
+                                            </button>
+                                        </form>
+                                    {/if}
+
                                     {#if (b as any).Status === "confirmed"}
                                         <form method="POST" action="?/cancel">
                                             <input
@@ -459,7 +558,7 @@
                                                 Cancel
                                             </button>
                                         </form>
-                                    {:else}
+                                    {:else if !canUpdatePlates}
                                         <span class="text-slate-300 text-xs"
                                             >—</span
                                         >
@@ -469,7 +568,7 @@
                         {:else}
                             <tr>
                                 <td
-                                    colspan="9"
+                                    colspan={isAdmin ? 9 : 8}
                                     class="px-4 py-12 text-center text-slate-400"
                                 >
                                     <i

@@ -14,6 +14,7 @@ Production-oriented parking management platform with:
 - Tech Stack
 - Prerequisites
 - Quick Start (2-3 minutes)
+- Current Workflow
 - Frontend Admin Console
 - Configuration
 - Makefile Commands
@@ -74,6 +75,8 @@ make build
 make seed
 ```
 
+If `make seed` fails on first run, wait for the DB healthcheck to settle, then run `make seed` again.
+
 Then open:
 
 - Frontend: http://localhost:5173
@@ -99,19 +102,31 @@ Then open:
 | `visitor@example.com` | Visitor | Accept invitations, park during booking window |
 | `visitor2@example.com` | Visitor | Invitation edge cases (expired/revoked) |
 
+## Current Workflow
+
+Use this flow for day-to-day local development:
+
+1. Start services: `make build`
+2. Seed deterministic fixtures: `make seed`
+3. Run backend tests after API/service changes: `go test ./...`
+4. Run frontend checks after UI/server-action changes: `cd frontend && npm run check`
+5. Use role accounts to validate permissions and data visibility behavior
+
 ## Frontend Admin Console
 
 The frontend is a multi-page app with server-side actions and auth-protected routes.
 
 | Route | Purpose |
 |---|---|
-| `/login` | Authenticate admin/operator |
+| `/login` | Authenticate any seeded role account |
 | `/dashboard` | KPIs + recent sessions/invitations/audit |
 | `/sessions` | Session table, filters, manual end-session action (site must be selected first) |
 | `/bookings` | Booking table, slot-status inspector, search + filters, cancel action (site must be selected first) |
 | `/invitations` | Invitation table, search + filters, create + revoke (site must be selected first) |
+| `/people` | Users & visitors session view (admin and site_manager only), filters + CSV export |
 | `/sites` | Site and gate management, unlock gate, LPR simulation (admins/operators only) |
 | `/audit` | Audit log with filter/search and payload inspection |
+| `/logout` | Clears auth cookie and returns to login |
 
 ## User Roles & Authorization
 
@@ -164,13 +179,19 @@ The system supports 5 role types with distinct permissions:
 
 - Non-admin roles see license plates as primary vehicle identity.
 - Admin sees both vehicle ID and license plate in relevant rows.
+- Sensitive insider identifiers are admin-only in UI and CSV exports.
+  - Includes session IDs, booking IDs, invitation IDs/tokens, user IDs (where applicable), and UniFi gate identifiers.
+- API responses are role-aware for sensitive fields.
+  - Non-admin invitation payloads redact token values.
+  - Non-admin gate payloads redact UniFi identifiers.
+  - Non-admin people payloads redact internal linkage IDs.
 - Site-scoped pages (`/bookings`, `/sessions`, `/invitations`) do not load table data until a site dropdown option is selected.
 - Slot metrics inspector stays empty until a metrics site is selected.
 
 ### Filters And Search
 
 - Sessions: status, site, entry-date range
-- Bookings: free-text search (spot/vehicle), status, site, start-date range
+- Bookings: free-text search (spot/license plate), status, site, start-date range
 - Invitations: free-text search (plate/name/email), status, site
 - Audit: free-text search, entity type, event type
 
@@ -239,7 +260,9 @@ Current integration coverage includes:
 - gate creation role boundaries and site-manager site-assignment enforcement
 - booking/session response and filter behavior for user owner scoping
 - invitation list filter behavior for user owned-by-actor and visitor email-only scoping
+- UniFi sync snapshot export/import endpoint behavior with admin-only access checks
 - dev LPR simulation role checks (`operator` allowed, `user` forbidden)
+- people vehicle plate update endpoint checks (role and request validation)
 
 ### Seed Script Details
 
@@ -330,6 +353,7 @@ GATE_ID=$(curl -s -X POST http://localhost:8080/api/v1/gates \
 
 ```bash
 curl -s -X POST http://localhost:8080/api/v1/dev/simulate/lpr \
+  -H "Authorization: Bearer $TOKEN" \
   -H "Content-Type: application/json" \
   -d '{"license_plate":"ABC-123","direction":"entry","unifi_door_id":"door-entry-01"}'
 ```
@@ -360,7 +384,6 @@ All responses are JSON. Error shape:
 - `GET /health`
 - `POST /api/v1/auth/login`
 - `GET /api/v1/invitations/accept/{token}`
-- `POST /api/v1/dev/simulate/lpr` (registered only when simulator/noop adapter is enabled)
 
 ### Authenticated
 
@@ -368,6 +391,11 @@ All responses are JSON. Error shape:
   - `GET /api/v1/sites`
   - `POST /api/v1/sites`
   - `GET /api/v1/sites/{id}`
+  - `GET /api/v1/sites/{id}/slot-metrics`
+  - `PUT /api/v1/sites/{id}/capacity`
+  - `GET /api/v1/sites/{id}/authorizations`
+  - `POST /api/v1/sites/{id}/authorizations`
+  - `DELETE /api/v1/sites/{id}/authorizations/{user_id}`
 - Gates:
   - `GET /api/v1/gates?site_id={id}`
   - `POST /api/v1/gates`
@@ -378,6 +406,9 @@ All responses are JSON. Error shape:
   - `POST /api/v1/sessions`
   - `GET /api/v1/sessions/{id}`
   - `PATCH /api/v1/sessions/{id}/end`
+- People:
+  - `GET /api/v1/people`
+  - `PATCH /api/v1/people/vehicles/{vehicle_id}/license-plate`
 - Bookings:
   - `GET /api/v1/bookings`
   - `POST /api/v1/bookings`
@@ -390,6 +421,11 @@ All responses are JSON. Error shape:
   - `DELETE /api/v1/invitations/{id}`
 - Audit:
   - `GET /api/v1/audit`
+- UniFi Sync:
+  - `GET /api/v1/unifi/sync/export`
+  - `POST /api/v1/unifi/sync/import`
+- Dev Simulation (noop only, still authenticated):
+  - `POST /api/v1/dev/simulate/lpr`
 
 ### Admin-only
 

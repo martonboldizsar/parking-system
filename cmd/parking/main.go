@@ -80,15 +80,19 @@ func main() {
 	bookingSvc    := service.NewBookingService(bookingRepo, vehicleRepo, siteRepo, siteAccessRepo, siteManagerRepo, auditSvc)
 	invitationSvc := service.NewInvitationService(invitationRepo, auditSvc)
 	sessionSvc    := service.NewSessionService(pool, sessionRepo, gateRepo, vehicleRepo, bookingRepo, invitationRepo, auditSvc)
+	peopleSvc     := service.NewPeopleService(sessionRepo, vehicleRepo, userRepo, invitationRepo, siteAccessRepo, siteManagerRepo)
+	unifiSyncSvc  := service.NewUnifiSyncService(userRepo, siteRepo, siteAccessRepo, siteManagerRepo, vehicleRepo, invitationRepo, bookingRepo, sessionRepo, gateRepo, auditRepo)
 
 	// HTTP server
 	router := api.NewRouter(cfg, api.Services{
 		Auth:        authSvc,
 		Sites:       siteSvc,
 		Sessions:    sessionSvc,
+		People:      peopleSvc,
 		Bookings:    bookingSvc,
 		Invitations: invitationSvc,
 		Gates:       gateSvc,
+		UnifiSync:   unifiSyncSvc,
 		Simulator:   noopAdapter, // nil when integration_mode=native — disables /dev routes
 		Audit:       auditSvc,
 	}, log)

@@ -29,7 +29,7 @@ declare module "$app/types" {
 	type MatcherParam<M> = M extends (param : string) => param is (infer U extends string) ? U : string;
 
 	export interface AppTypes {
-		RouteId(): "/(app)" | "/" | "/(app)/audit" | "/(app)/bookings" | "/(app)/dashboard" | "/(app)/invitations" | "/login" | "/logout" | "/(app)/mysites" | "/(app)/sessions" | "/(app)/sites" | "/(app)/visitor";
+		RouteId(): "/(app)" | "/" | "/(app)/audit" | "/(app)/bookings" | "/(app)/dashboard" | "/(app)/invitations" | "/login" | "/logout" | "/(app)/mysites" | "/(app)/people" | "/(app)/sessions" | "/(app)/sites" | "/(app)/visitor";
 		RouteParams(): {
 			
 		};
@@ -43,11 +43,12 @@ declare module "$app/types" {
 			"/login": Record<string, never>;
 			"/logout": Record<string, never>;
 			"/(app)/mysites": Record<string, never>;
+			"/(app)/people": Record<string, never>;
 			"/(app)/sessions": Record<string, never>;
 			"/(app)/sites": Record<string, never>;
 			"/(app)/visitor": Record<string, never>
 		};
-		Pathname(): "/" | "/audit" | "/bookings" | "/dashboard" | "/invitations" | "/login" | "/logout" | "/mysites" | "/sessions" | "/sites" | "/visitor";
+		Pathname(): "/" | "/audit" | "/bookings" | "/dashboard" | "/invitations" | "/login" | "/logout" | "/mysites" | "/people" | "/sessions" | "/sites" | "/visitor";
 		ResolvedPathname(): `${"" | `/${string}`}${ReturnType<AppTypes['Pathname']>}`;
 		Asset(): string & {};
 	}

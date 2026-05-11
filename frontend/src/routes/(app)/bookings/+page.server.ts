@@ -34,7 +34,6 @@ export const load: PageServerLoad = async ({ parent, url }) => {
         if (filterSite) bookings = bookings.filter((b: any) => b.SiteID === filterSite);
         if (filterSearch) bookings = bookings.filter((b: any) =>
             String(b.SpotLabel ?? '').toLowerCase().includes(filterSearch.toLowerCase()) ||
-            String(b.VehicleID ?? '').toLowerCase().includes(filterSearch.toLowerCase()) ||
             String(b.LicensePlate ?? '').toLowerCase().includes(filterSearch.toLowerCase())
         );
         if (filterFrom) bookings = bookings.filter((b: any) => new Date(b.StartAt as string) >= new Date(filterFrom));
@@ -114,5 +113,33 @@ export const actions: Actions = {
             return fail(res.status, { error: (body as any).error ?? 'Failed to cancel booking' });
         }
         return { ok: true, action: 'cancel' };
+    },
+
+    updatePlate: async ({ request, cookies }) => {
+        const token = cookies.get(AUTH_COOKIE);
+        if (!token) return fail(401, { error: 'Not authenticated' });
+
+        const role = roleFromJWT(token);
+        if (role !== 'admin' && role !== 'site_manager' && role !== 'user') {
+            return fail(403, { error: 'Only admin, site managers, and users can update user vehicle plates' });
+        }
+
+        const fd = await request.formData();
+        const vehicle_id = String(fd.get('vehicle_id') ?? '');
+        const license_plate = String(fd.get('license_plate') ?? '').trim();
+
+        if (!vehicle_id || !license_plate) {
+            return fail(400, { error: 'Vehicle and new plate are required' });
+        }
+
+        const res = await authApi(token, `/api/v1/people/vehicles/${vehicle_id}/license-plate`, {
+            method: 'PATCH',
+            body: JSON.stringify({ license_plate })
+        });
+        const body = await res.json().catch(() => ({}));
+        if (!res.ok) {
+            return fail(res.status, { error: (body as any).error ?? 'Failed to update license plate' });
+        }
+        return { ok: true, action: 'updatePlate' };
     }
 };
