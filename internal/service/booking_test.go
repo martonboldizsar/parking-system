@@ -125,7 +125,9 @@ func (m *testSiteRepo) UpdateTotalSlots(ctx context.Context, id uuid.UUID, total
 }
 
 type testSiteAuthorizationRepo struct {
-	isAuthorizedFn func(ctx context.Context, userID, siteID uuid.UUID) (bool, error)
+	isAuthorizedFn      func(ctx context.Context, userID, siteID uuid.UUID) (bool, error)
+	listSiteIDsByUserFn func(ctx context.Context, userID uuid.UUID) ([]uuid.UUID, error)
+	listUserIDsBySiteFn func(ctx context.Context, siteID uuid.UUID) ([]uuid.UUID, error)
 }
 
 func (m *testSiteAuthorizationRepo) Grant(ctx context.Context, userID, siteID uuid.UUID) error { return nil }
@@ -137,9 +139,34 @@ func (m *testSiteAuthorizationRepo) IsAuthorized(ctx context.Context, userID, si
 	return false, nil
 }
 func (m *testSiteAuthorizationRepo) ListSiteIDsByUser(ctx context.Context, userID uuid.UUID) ([]uuid.UUID, error) {
+	if m.listSiteIDsByUserFn != nil {
+		return m.listSiteIDsByUserFn(ctx, userID)
+	}
 	return nil, nil
 }
 func (m *testSiteAuthorizationRepo) ListUserIDsBySite(ctx context.Context, siteID uuid.UUID) ([]uuid.UUID, error) {
+	if m.listUserIDsBySiteFn != nil {
+		return m.listUserIDsBySiteFn(ctx, siteID)
+	}
+	return nil, nil
+}
+
+type testSiteManagerRepo struct {
+	checkByUserAndSiteFn func(ctx context.Context, userID, siteID uuid.UUID) (bool, error)
+}
+
+func (m *testSiteManagerRepo) Grant(ctx context.Context, userID, siteID uuid.UUID) error { return nil }
+func (m *testSiteManagerRepo) Revoke(ctx context.Context, userID, siteID uuid.UUID) error { return nil }
+func (m *testSiteManagerRepo) CheckByUserAndSite(ctx context.Context, userID, siteID uuid.UUID) (bool, error) {
+	if m.checkByUserAndSiteFn != nil {
+		return m.checkByUserAndSiteFn(ctx, userID, siteID)
+	}
+	return false, nil
+}
+func (m *testSiteManagerRepo) ListSiteIDsByManager(ctx context.Context, userID uuid.UUID) ([]uuid.UUID, error) {
+	return nil, nil
+}
+func (m *testSiteManagerRepo) ListManagerIDsBySite(ctx context.Context, siteID uuid.UUID) ([]uuid.UUID, error) {
 	return nil, nil
 }
 
@@ -156,6 +183,7 @@ func TestCreateBookingRejectsUnauthorizedActor(t *testing.T) {
 		&testVehicleRepo{},
 		&testSiteRepo{},
 		&testSiteAuthorizationRepo{},
+		&testSiteManagerRepo{},
 		&testAuditService{},
 	)
 
@@ -183,6 +211,7 @@ func TestCreateBookingRejectsUnauthorizedSiteAccess(t *testing.T) {
 				return false, nil
 			},
 		},
+		&testSiteManagerRepo{},
 		&testAuditService{},
 	)
 
@@ -222,13 +251,14 @@ func TestCreateBookingRejectsWhenSiteCapacityIsFull(t *testing.T) {
 				return true, nil
 			},
 		},
+		&testSiteManagerRepo{},
 		&testAuditService{},
 	)
 
 	now := time.Now().UTC()
 	_, err := svc.CreateBooking(context.Background(), CreateBookingRequest{
 		ActorID:   uuid.New(),
-		ActorRole: domain.RoleOperator,
+		ActorRole: domain.RoleAdmin,
 		SiteID:    siteID,
 		VehicleID: uuid.New(),
 		StartAt:   now,
@@ -278,13 +308,14 @@ func TestCreateBookingWithLicensePlateSucceeds(t *testing.T) {
 				return true, nil
 			},
 		},
+		&testSiteManagerRepo{},
 		&testAuditService{},
 	)
 
 	now := time.Now().UTC()
 	booking, err := svc.CreateBooking(context.Background(), CreateBookingRequest{
 		ActorID:      uuid.New(),
-		ActorRole:    domain.RoleOperator,
+		ActorRole:    domain.RoleAdmin,
 		SiteID:       siteID,
 		LicensePlate: "ABC-123",
 		SpotLabel:    "A-12",
@@ -302,5 +333,147 @@ func TestCreateBookingWithLicensePlateSucceeds(t *testing.T) {
 	}
 	if booking.VehicleID != vehicleID {
 		t.Fatalf("expected vehicle id %v, got %v", vehicleID, booking.VehicleID)
+	}
+}
+
+func TestCreateBookingRejectsVisitor(t *testing.T) {
+	svc := NewBookingService(
+		&testBookingRepo{},
+		&testVehicleRepo{},
+		&testSiteRepo{},
+		&testSiteAuthorizationRepo{},
+		&testSiteManagerRepo{},
+		&testAuditService{},
+	)
+
+	now := time.Now().UTC()
+	_, err := svc.CreateBooking(context.Background(), CreateBookingRequest{
+		ActorID:   uuid.New(),
+		ActorRole: domain.RoleVisitor,
+		SiteID:    uuid.New(),
+		VehicleID: uuid.New(),
+		StartAt:   now,
+		EndAt:     now.Add(30 * time.Minute),
+	})
+	if !errors.Is(err, domain.ErrForbidden) {
+		t.Fatalf("expected forbidden, got %v", err)
+	}
+}
+
+func TestCreateBookingRejectsOperator(t *testing.T) {
+	svc := NewBookingService(
+		&testBookingRepo{},
+		&testVehicleRepo{},
+		&testSiteRepo{},
+		&testSiteAuthorizationRepo{},
+		&testSiteManagerRepo{},
+		&testAuditService{},
+	)
+
+	now := time.Now().UTC()
+	_, err := svc.CreateBooking(context.Background(), CreateBookingRequest{
+		ActorID:   uuid.New(),
+		ActorRole: domain.RoleOperator,
+		SiteID:    uuid.New(),
+		VehicleID: uuid.New(),
+		StartAt:   now,
+		EndAt:     now.Add(30 * time.Minute),
+	})
+	if !errors.Is(err, domain.ErrForbidden) {
+		t.Fatalf("expected forbidden, got %v", err)
+	}
+}
+
+func TestCreateBookingAllowsSiteManagerForOwnSite(t *testing.T) {
+	siteID := uuid.New()
+	managerID := uuid.New()
+	vehicleID := uuid.New()
+	var created *domain.Booking
+
+	svc := NewBookingService(
+		&testBookingRepo{
+			countConfirmedOverlappingSiteFn: func(ctx context.Context, inSiteID uuid.UUID, start, end time.Time) (int, error) {
+				return 0, nil
+			},
+			hasOverlapFn: func(ctx context.Context, inVehicleID uuid.UUID, start, end time.Time, excludeID *uuid.UUID) (bool, error) {
+				return false, nil
+			},
+			createFn: func(ctx context.Context, b *domain.Booking) error {
+				created = b
+				return nil
+			},
+		},
+		&testVehicleRepo{
+			upsertFn: func(ctx context.Context, plate string, ownerID *uuid.UUID) (*domain.Vehicle, error) {
+				return &domain.Vehicle{ID: vehicleID, LicensePlate: plate, OwnerID: ownerID}, nil
+			},
+		},
+		&testSiteRepo{
+			getByIDFn: func(ctx context.Context, id uuid.UUID) (*domain.Site, error) {
+				return &domain.Site{ID: id, TotalSlots: 10}, nil
+			},
+		},
+		&testSiteAuthorizationRepo{},
+		&testSiteManagerRepo{
+			checkByUserAndSiteFn: func(ctx context.Context, userID, inSiteID uuid.UUID) (bool, error) {
+				if userID != managerID || inSiteID != siteID {
+					return false, nil
+				}
+				return true, nil
+			},
+		},
+		&testAuditService{},
+	)
+
+	now := time.Now().UTC()
+	booking, err := svc.CreateBooking(context.Background(), CreateBookingRequest{
+		ActorID:      managerID,
+		ActorRole:    domain.RoleSiteManager,
+		SiteID:       siteID,
+		LicensePlate: "ABC-999",
+		SpotLabel:    "B-01",
+		StartAt:      now,
+		EndAt:        now.Add(time.Hour),
+	})
+	if err != nil {
+		t.Fatalf("expected no error, got %v", err)
+	}
+	if booking == nil {
+		t.Fatal("expected booking, got nil")
+	}
+	if created == nil {
+		t.Fatal("expected booking to be persisted")
+	}
+}
+
+func TestCreateBookingRejectsSiteManagerForUnassignedSite(t *testing.T) {
+	siteID := uuid.New()
+	managerID := uuid.New()
+
+	svc := NewBookingService(
+		&testBookingRepo{},
+		&testVehicleRepo{},
+		&testSiteRepo{},
+		&testSiteAuthorizationRepo{},
+		&testSiteManagerRepo{
+			checkByUserAndSiteFn: func(ctx context.Context, userID, inSiteID uuid.UUID) (bool, error) {
+				// Manager is not assigned to this site
+				return false, nil
+			},
+		},
+		&testAuditService{},
+	)
+
+	now := time.Now().UTC()
+	_, err := svc.CreateBooking(context.Background(), CreateBookingRequest{
+		ActorID:   managerID,
+		ActorRole: domain.RoleSiteManager,
+		SiteID:    siteID,
+		VehicleID: uuid.New(),
+		StartAt:   now,
+		EndAt:     now.Add(time.Hour),
+	})
+	if !errors.Is(err, domain.ErrForbidden) {
+		t.Fatalf("expected forbidden, got %v", err)
 	}
 }

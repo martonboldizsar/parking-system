@@ -11,20 +11,24 @@ export const nodes = [
 	() => import('./nodes/7'),
 	() => import('./nodes/8'),
 	() => import('./nodes/9'),
-	() => import('./nodes/10')
+	() => import('./nodes/10'),
+	() => import('./nodes/11'),
+	() => import('./nodes/12')
 ];
 
 export const server_loads = [2];
 
 export const dictionary = {
 		"/": [~3],
-		"/(app)/audit": [~8,[2]],
-		"/(app)/bookings": [~4,[2]],
-		"/(app)/dashboard": [~5,[2]],
-		"/(app)/invitations": [~9,[2]],
-		"/login": [~10],
-		"/(app)/sessions": [~7,[2]],
-		"/(app)/sites": [~6,[2]]
+		"/(app)/audit": [~9,[2]],
+		"/(app)/bookings": [~5,[2]],
+		"/(app)/dashboard": [~6,[2]],
+		"/(app)/invitations": [~11,[2]],
+		"/login": [~12],
+		"/(app)/mysites": [~4,[2]],
+		"/(app)/sessions": [~8,[2]],
+		"/(app)/sites": [~7,[2]],
+		"/(app)/visitor": [~10,[2]]
 	};
 
 export const hooks = {

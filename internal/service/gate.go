@@ -34,24 +34,27 @@ type SlotMetricsRequest struct {
 }
 
 type siteService struct {
-	sites      repository.SiteRepository
-	siteAccess repository.SiteAuthorizationRepository
-	bookings   repository.BookingRepository
-	sessions   repository.SessionRepository
+	sites        repository.SiteRepository
+	siteAccess   repository.SiteAuthorizationRepository
+	siteManagers repository.SiteManagerRepository
+	bookings     repository.BookingRepository
+	sessions     repository.SessionRepository
 }
 
 // NewSiteService returns a new SiteService.
 func NewSiteService(
 	sites repository.SiteRepository,
 	siteAccess repository.SiteAuthorizationRepository,
+	siteManagers repository.SiteManagerRepository,
 	bookings repository.BookingRepository,
 	sessions repository.SessionRepository,
 ) SiteService {
 	return &siteService{
-		sites:      sites,
-		siteAccess: siteAccess,
-		bookings:   bookings,
-		sessions:   sessions,
+		sites:        sites,
+		siteAccess:   siteAccess,
+		siteManagers: siteManagers,
+		bookings:     bookings,
+		sessions:     sessions,
 	}
 }
 
@@ -77,6 +80,22 @@ func (s *siteService) ListSites(ctx context.Context, actorID uuid.UUID, actorRol
 	if actorRole == domain.RoleAdmin {
 		return s.sites.List(ctx)
 	}
+	if actorRole == domain.RoleSiteManager {
+		// Site managers see only their assigned sites
+		if actorID == uuid.Nil {
+			return nil, domain.ErrUnauthorized
+		}
+		siteIDs, err := s.siteManagers.ListSiteIDsByManager(ctx, actorID)
+		if err != nil {
+			return nil, err
+		}
+		return s.sites.ListByIDs(ctx, siteIDs)
+	}
+	if actorRole == domain.RoleVisitor {
+		// Visitors cannot list sites
+		return nil, domain.ErrForbidden
+	}
+	// RoleUser and RoleOperator see authorized sites
 	if actorID == uuid.Nil {
 		return nil, domain.ErrUnauthorized
 	}
@@ -102,6 +121,18 @@ func (s *siteService) IsAuthorized(ctx context.Context, actorID, siteID uuid.UUI
 	if actorRole == domain.RoleAdmin {
 		return true, nil
 	}
+	if actorRole == domain.RoleSiteManager {
+		// Site managers are authorized for their assigned sites
+		if actorID == uuid.Nil {
+			return false, domain.ErrUnauthorized
+		}
+		return s.siteManagers.CheckByUserAndSite(ctx, actorID, siteID)
+	}
+	if actorRole == domain.RoleVisitor {
+		// Visitors cannot be directly authorized
+		return false, nil
+	}
+	// RoleUser and RoleOperator need explicit authorization
 	if actorID == uuid.Nil {
 		return false, domain.ErrUnauthorized
 	}

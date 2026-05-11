@@ -72,7 +72,7 @@ func (r *AuditRepo) List(ctx context.Context, f repository.AuditFilter) ([]*doma
 	}
 	defer rows.Close()
 
-	var out []*domain.AuditEvent
+	out := make([]*domain.AuditEvent, 0)
 	for rows.Next() {
 		var e domain.AuditEvent
 		var actorType string

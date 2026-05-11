@@ -92,10 +92,21 @@ func (r *InvitationRepo) List(ctx context.Context, f repository.InvitationFilter
 		args = append(args, *f.SiteID)
 		n++
 	}
-	if f.InviterID != nil {
-		q += " AND inviter_id = $" + itoa(n)
-		args = append(args, *f.InviterID)
-		n++
+	if f.OwnedByActor && f.InviterID != nil && f.VisitorEmail != nil {
+		q += " AND (inviter_id = $" + itoa(n) + " OR LOWER(visitor_email) = LOWER($" + itoa(n+1) + "))"
+		args = append(args, *f.InviterID, *f.VisitorEmail)
+		n += 2
+	} else {
+		if f.InviterID != nil {
+			q += " AND inviter_id = $" + itoa(n)
+			args = append(args, *f.InviterID)
+			n++
+		}
+		if f.VisitorEmail != nil {
+			q += " AND LOWER(visitor_email) = LOWER($" + itoa(n) + ")"
+			args = append(args, *f.VisitorEmail)
+			n++
+		}
 	}
 	if f.Status != nil {
 		q += " AND status = $" + itoa(n)
@@ -115,9 +126,9 @@ func (r *InvitationRepo) List(ctx context.Context, f repository.InvitationFilter
 	if err != nil {
 		return nil, err
 	}
+	out := make([]*domain.Invitation, 0)
 	defer rows.Close()
 
-	var out []*domain.Invitation
 	for rows.Next() {
 		inv, err := scanInvitation(rows)
 		if err != nil {

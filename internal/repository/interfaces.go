@@ -17,31 +17,39 @@ import (
 type SessionFilter struct {
 	SiteID    *uuid.UUID
 	VehicleID *uuid.UUID
-	Status    *domain.SessionStatus
-	From      *time.Time
-	Until     *time.Time
-	Limit     int
-	Offset    int
+	// OwnerID, when set, restricts results to sessions whose vehicle is owned by this user.
+	OwnerID *uuid.UUID
+	Status  *domain.SessionStatus
+	From    *time.Time
+	Until   *time.Time
+	Limit   int
+	Offset  int
 }
 
 // BookingFilter selects bookings.
 type BookingFilter struct {
 	SiteID    *uuid.UUID
 	VehicleID *uuid.UUID
-	Status    *domain.BookingStatus
-	From      *time.Time
-	Until     *time.Time
-	Limit     int
-	Offset    int
+	// OwnerID, when set, restricts results to bookings whose vehicle is owned by this user.
+	OwnerID *uuid.UUID
+	Status  *domain.BookingStatus
+	From    *time.Time
+	Until   *time.Time
+	Limit   int
+	Offset  int
 }
 
 // InvitationFilter selects invitations.
 type InvitationFilter struct {
 	SiteID    *uuid.UUID
 	InviterID *uuid.UUID
-	Status    *domain.InvitationStatus
-	Limit     int
-	Offset    int
+	VisitorEmail *string
+	// OwnedByActor, when true, uses an OR condition: inviter_id = InviterID OR visitor_email = VisitorEmail.
+	// Both InviterID and VisitorEmail must be set when this flag is true.
+	OwnedByActor bool
+	Status       *domain.InvitationStatus
+	Limit        int
+	Offset       int
 }
 
 // AuditFilter selects audit events.
@@ -85,6 +93,15 @@ type SiteAuthorizationRepository interface {
 	IsAuthorized(ctx context.Context, userID, siteID uuid.UUID) (bool, error)
 	ListSiteIDsByUser(ctx context.Context, userID uuid.UUID) ([]uuid.UUID, error)
 	ListUserIDsBySite(ctx context.Context, siteID uuid.UUID) ([]uuid.UUID, error)
+}
+
+// SiteManagerRepository stores user-to-site manager role assignments.
+type SiteManagerRepository interface {
+	Grant(ctx context.Context, userID, siteID uuid.UUID) error
+	Revoke(ctx context.Context, userID, siteID uuid.UUID) error
+	CheckByUserAndSite(ctx context.Context, userID, siteID uuid.UUID) (bool, error)
+	ListSiteIDsByManager(ctx context.Context, userID uuid.UUID) ([]uuid.UUID, error)
+	ListManagerIDsBySite(ctx context.Context, siteID uuid.UUID) ([]uuid.UUID, error)
 }
 
 // ──────────────────────────────────────────

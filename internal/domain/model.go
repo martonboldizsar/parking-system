@@ -13,8 +13,11 @@ import (
 type UserRole string
 
 const (
-	RoleAdmin    UserRole = "admin"
-	RoleOperator UserRole = "operator"
+	RoleAdmin       UserRole = "admin"
+	RoleSiteManager UserRole = "site_manager"
+	RoleOperator    UserRole = "operator"
+	RoleUser        UserRole = "user"
+	RoleVisitor     UserRole = "visitor"
 )
 
 type User struct {
@@ -40,39 +43,39 @@ type Site struct {
 
 // SiteSlotBooking provides booking-level details for slot planning views.
 type SiteSlotBooking struct {
-	BookingID     uuid.UUID
-	VehicleID     uuid.UUID
-	LicensePlate  string
-	UserID        *uuid.UUID
-	UserName      string
-	SpotLabel     string
-	StartAt       time.Time
-	EndAt         time.Time
-	Status        BookingStatus
-	InvitationID  *uuid.UUID
+	BookingID    uuid.UUID
+	VehicleID    uuid.UUID
+	LicensePlate string
+	UserID       *uuid.UUID
+	UserName     string
+	SpotLabel    string
+	StartAt      time.Time
+	EndAt        time.Time
+	Status       BookingStatus
+	InvitationID *uuid.UUID
 }
 
 // SiteSlotSession provides active occupancy details per site.
 type SiteSlotSession struct {
-	SessionID     uuid.UUID
-	VehicleID     uuid.UUID
-	LicensePlate  string
-	EntryAt       time.Time
-	BookingID     *uuid.UUID
-	InvitationID  *uuid.UUID
+	SessionID    uuid.UUID
+	VehicleID    uuid.UUID
+	LicensePlate string
+	EntryAt      time.Time
+	BookingID    *uuid.UUID
+	InvitationID *uuid.UUID
 }
 
 // SiteSlotMetrics represents derived slot state for a site in a time window.
 type SiteSlotMetrics struct {
-	SiteID          uuid.UUID
-	WindowFrom      time.Time
-	WindowUntil     time.Time
-	TotalSlots      int
-	OccupiedNow     int
-	BookedInWindow  int
-	AvailableNow    int
-	Bookings        []*SiteSlotBooking
-	ActiveSessions  []*SiteSlotSession
+	SiteID         uuid.UUID
+	WindowFrom     time.Time
+	WindowUntil    time.Time
+	TotalSlots     int
+	OccupiedNow    int
+	BookedInWindow int
+	AvailableNow   int
+	Bookings       []*SiteSlotBooking
+	ActiveSessions []*SiteSlotSession
 }
 
 // ──────────────────────────────────────────
@@ -161,6 +164,7 @@ type Booking struct {
 	ID           uuid.UUID
 	SiteID       uuid.UUID
 	VehicleID    uuid.UUID
+	LicensePlate string
 	SpotLabel    string // optional spot / zone label
 	StartAt      time.Time
 	EndAt        time.Time
@@ -194,6 +198,7 @@ type ParkingSession struct {
 	EntryGateID    uuid.UUID
 	ExitGateID     *uuid.UUID
 	VehicleID      uuid.UUID
+	LicensePlate   string
 	BookingID      *uuid.UUID
 	InvitationID   *uuid.UUID
 	EntryAt        time.Time

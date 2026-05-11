@@ -2,6 +2,10 @@
     import { fmtDate, short, statusBadge, siteName } from "$lib/utils";
 
     let { data, form } = $props();
+    const role = $derived((data as any).role ?? "");
+    const canCreate = $derived(
+        role === "admin" || role === "site_manager" || role === "user",
+    );
 
     let q = $state("");
     let status = $state("");
@@ -15,6 +19,8 @@
     let validFrom = $state(nowIso);
     let validUntil = $state(plusDay);
     let plate = $state("");
+    let visitorName = $state("");
+    let visitorEmail = $state("");
     let newSiteId = $state("");
 
     const total = $derived(data.invitations.length);
@@ -34,7 +40,12 @@
 
     // Show create panel after successful creation
     $effect(() => {
-        if (form?.ok) showCreate = false;
+        if (form?.ok) {
+            showCreate = false;
+            visitorName = "";
+            visitorEmail = "";
+            plate = "";
+        }
     });
 </script>
 
@@ -48,13 +59,15 @@
                 {total} result{total !== 1 ? "s" : ""}
             </p>
         </div>
-        <button
-            onclick={() => (showCreate = !showCreate)}
-            class="flex items-center gap-2 rounded-lg bg-cyan-600 px-4 py-2 text-sm font-medium text-white hover:bg-cyan-700 transition-colors"
-        >
-            <i class={showCreate ? "ri-close-line" : "ri-add-line"}></i>
-            {showCreate ? "Cancel" : "New Invitation"}
-        </button>
+        {#if canCreate}
+            <button
+                onclick={() => (showCreate = !showCreate)}
+                class="flex items-center gap-2 rounded-lg bg-cyan-600 px-4 py-2 text-sm font-medium text-white hover:bg-cyan-700 transition-colors"
+            >
+                <i class={showCreate ? "ri-close-line" : "ri-add-line"}></i>
+                {showCreate ? "Cancel" : "New Invitation"}
+            </button>
+        {/if}
     </div>
 
     <!-- Notification -->
@@ -77,8 +90,7 @@
         </div>
     {/if}
 
-    <!-- Create form -->
-    {#if showCreate}
+    {#if canCreate && showCreate}
         <div class="bg-white rounded-xl border shadow-sm p-5">
             <h2 class="font-semibold text-slate-800 mb-4">Create Invitation</h2>
             <form
@@ -86,6 +98,37 @@
                 action="?/create"
                 class="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4"
             >
+                <div>
+                    <label
+                        for="inv-visitor-name"
+                        class="block text-xs font-medium text-slate-600 mb-1"
+                        >Visitor Name</label
+                    >
+                    <input
+                        id="inv-visitor-name"
+                        type="text"
+                        name="visitor_name"
+                        bind:value={visitorName}
+                        placeholder="Optional"
+                        class="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-cyan-500"
+                    />
+                </div>
+                <div>
+                    <label
+                        for="inv-visitor-email"
+                        class="block text-xs font-medium text-slate-600 mb-1"
+                        >Visitor Email *</label
+                    >
+                    <input
+                        id="inv-visitor-email"
+                        type="email"
+                        name="visitor_email"
+                        bind:value={visitorEmail}
+                        required
+                        placeholder="visitor@example.com"
+                        class="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-cyan-500"
+                    />
+                </div>
                 <div>
                     <label
                         for="inv-plate"
@@ -213,7 +256,7 @@
                     bind:value={siteId}
                     class="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-cyan-500"
                 >
-                    <option value="">All sites</option>
+                    <option value="">Choose site</option>
                     {#each data.sites as site}
                         <option value={site.ID}>{site.Name}</option>
                     {/each}
@@ -238,111 +281,127 @@
         </div>
     </form>
 
-    <!-- Table -->
-    <div class="bg-white rounded-xl border shadow-sm overflow-hidden">
-        <div class="overflow-x-auto">
-            <table class="w-full text-sm">
-                <thead>
-                    <tr
-                        class="border-b bg-slate-50 text-left text-xs font-semibold text-slate-500 uppercase tracking-wide"
-                    >
-                        <th class="px-4 py-3">Plate</th>
-                        <th class="px-4 py-3">Visitor</th>
-                        <th class="px-4 py-3">Site</th>
-                        <th class="px-4 py-3">Valid From</th>
-                        <th class="px-4 py-3">Valid Until</th>
-                        <th class="px-4 py-3">Status</th>
-                        <th class="px-4 py-3">Token</th>
-                        <th class="px-4 py-3">Actions</th>
-                    </tr>
-                </thead>
-                <tbody class="divide-y divide-slate-100">
-                    {#each data.invitations as inv}
-                        <tr class="hover:bg-slate-50 transition-colors">
-                            <td
-                                class="px-4 py-3 font-mono font-semibold text-sm"
-                                >{(inv as any).LicensePlate}</td
-                            >
-                            <td class="px-4 py-3 text-slate-600">
-                                {(inv as any).VisitorName || "—"}
-                                {#if (inv as any).VisitorEmail}
-                                    <div class="text-xs text-slate-400">
-                                        {(inv as any).VisitorEmail}
-                                    </div>
-                                {/if}
-                            </td>
-                            <td class="px-4 py-3 text-slate-700"
-                                >{siteName(data.sites, (inv as any).SiteID)}</td
-                            >
-                            <td
-                                class="px-4 py-3 text-slate-600 whitespace-nowrap"
-                                >{fmtDate((inv as any).ValidFrom)}</td
-                            >
-                            <td
-                                class="px-4 py-3 text-slate-600 whitespace-nowrap"
-                                >{fmtDate((inv as any).ValidUntil)}</td
-                            >
-                            <td class="px-4 py-3">
-                                <span
-                                    class="inline-flex px-2 py-0.5 rounded-full text-xs font-medium {statusBadge(
-                                        (inv as any).Status,
-                                    )}"
+    {#if siteId}
+        <!-- Table -->
+        <div class="bg-white rounded-xl border shadow-sm overflow-hidden">
+            <div class="overflow-x-auto">
+                <table class="w-full text-sm">
+                    <thead>
+                        <tr
+                            class="border-b bg-slate-50 text-left text-xs font-semibold text-slate-500 uppercase tracking-wide"
+                        >
+                            <th class="px-4 py-3">Plate</th>
+                            <th class="px-4 py-3">Visitor</th>
+                            <th class="px-4 py-3">Site</th>
+                            <th class="px-4 py-3">Valid From</th>
+                            <th class="px-4 py-3">Valid Until</th>
+                            <th class="px-4 py-3">Status</th>
+                            <th class="px-4 py-3">Token</th>
+                            <th class="px-4 py-3">Actions</th>
+                        </tr>
+                    </thead>
+                    <tbody class="divide-y divide-slate-100">
+                        {#each data.invitations as inv}
+                            <tr class="hover:bg-slate-50 transition-colors">
+                                <td
+                                    class="px-4 py-3 font-mono font-semibold text-sm"
+                                    >{(inv as any).LicensePlate}</td
                                 >
-                                    {(inv as any).Status}
-                                </span>
-                            </td>
-                            <td class="px-4 py-3">
-                                {#if (inv as any).Token}
+                                <td class="px-4 py-3 text-slate-600">
+                                    {(inv as any).VisitorName || "—"}
+                                    {#if (inv as any).VisitorEmail}
+                                        <div class="text-xs text-slate-400">
+                                            {(inv as any).VisitorEmail}
+                                        </div>
+                                    {/if}
+                                </td>
+                                <td class="px-4 py-3 text-slate-700"
+                                    >{siteName(
+                                        data.sites,
+                                        (inv as any).SiteID,
+                                    )}</td
+                                >
+                                <td
+                                    class="px-4 py-3 text-slate-600 whitespace-nowrap"
+                                    >{fmtDate((inv as any).ValidFrom)}</td
+                                >
+                                <td
+                                    class="px-4 py-3 text-slate-600 whitespace-nowrap"
+                                    >{fmtDate((inv as any).ValidUntil)}</td
+                                >
+                                <td class="px-4 py-3">
                                     <span
-                                        class="font-mono text-xs text-slate-500"
-                                        title={(inv as any).Token}
+                                        class="inline-flex px-2 py-0.5 rounded-full text-xs font-medium {statusBadge(
+                                            (inv as any).Status,
+                                        )}"
                                     >
-                                        {short((inv as any).Token)}
+                                        {(inv as any).Status}
                                     </span>
-                                {:else}
-                                    <span class="text-slate-300">—</span>
-                                {/if}
-                            </td>
-                            <td class="px-4 py-3">
-                                {#if (inv as any).Status === "pending"}
-                                    <form method="POST" action="?/revoke">
-                                        <input
-                                            type="hidden"
-                                            name="id"
-                                            value={(inv as any).ID}
-                                        />
-                                        <button
-                                            type="submit"
-                                            class="text-xs rounded-lg border border-red-300 text-red-600 px-2.5 py-1 hover:bg-red-50 transition-colors"
+                                </td>
+                                <td class="px-4 py-3">
+                                    {#if (inv as any).Token}
+                                        <span
+                                            class="font-mono text-xs text-slate-500"
+                                            title={(inv as any).Token}
                                         >
-                                            Revoke
-                                        </button>
-                                    </form>
-                                {:else}
-                                    <span class="text-slate-300 text-xs">—</span
-                                    >
-                                {/if}
-                            </td>
-                        </tr>
-                    {:else}
-                        <tr>
-                            <td
-                                colspan="8"
-                                class="px-4 py-12 text-center text-slate-400"
-                            >
-                                <i class="ri-mail-send-line text-2xl block mb-2"
-                                ></i>
-                                No invitations match the current filters
-                            </td>
-                        </tr>
-                    {/each}
-                </tbody>
-            </table>
-        </div>
-        {#if data.invitations.length === 50}
-            <div class="px-4 py-3 border-t bg-slate-50 text-xs text-slate-500">
-                Showing first 50 results. Refine filters to narrow results.
+                                            {short((inv as any).Token)}
+                                        </span>
+                                    {:else}
+                                        <span class="text-slate-300">—</span>
+                                    {/if}
+                                </td>
+                                <td class="px-4 py-3">
+                                    {#if canCreate && (inv as any).Status === "pending"}
+                                        <form method="POST" action="?/revoke">
+                                            <input
+                                                type="hidden"
+                                                name="id"
+                                                value={(inv as any).ID}
+                                            />
+                                            <button
+                                                type="submit"
+                                                class="text-xs rounded-lg border border-red-300 text-red-600 px-2.5 py-1 hover:bg-red-50 transition-colors"
+                                            >
+                                                Revoke
+                                            </button>
+                                        </form>
+                                    {:else}
+                                        <span class="text-slate-300 text-xs"
+                                            >—</span
+                                        >
+                                    {/if}
+                                </td>
+                            </tr>
+                        {:else}
+                            <tr>
+                                <td
+                                    colspan="8"
+                                    class="px-4 py-12 text-center text-slate-400"
+                                >
+                                    <i
+                                        class="ri-mail-send-line text-2xl block mb-2"
+                                    ></i>
+                                    No invitations match the current filters
+                                </td>
+                            </tr>
+                        {/each}
+                    </tbody>
+                </table>
             </div>
-        {/if}
-    </div>
+            {#if data.invitations.length === 50}
+                <div
+                    class="px-4 py-3 border-t bg-slate-50 text-xs text-slate-500"
+                >
+                    Showing first 50 results. Refine filters to narrow results.
+                </div>
+            {/if}
+        </div>
+    {:else}
+        <div
+            class="bg-white rounded-xl border shadow-sm p-12 text-center text-slate-400"
+        >
+            <i class="ri-map-pin-line text-3xl block mb-3"></i>
+            Choose a site to view invitations
+        </div>
+    {/if}
 </div>

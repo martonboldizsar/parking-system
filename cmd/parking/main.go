@@ -48,16 +48,17 @@ func main() {
 	log.Info("database ready")
 
 	// Repositories
-	userRepo       := postgres.NewUserRepo(pool)
-	siteRepo       := postgres.NewSiteRepo(pool)
-	siteAccessRepo := postgres.NewSiteAuthorizationRepo(pool)
-	gateRepo       := postgres.NewGateRepo(pool)
-	gateActRepo  := postgres.NewGateActionRepo(pool)
-	vehicleRepo  := postgres.NewVehicleRepo(pool)
-	invitationRepo := postgres.NewInvitationRepo(pool)
-	bookingRepo  := postgres.NewBookingRepo(pool)
-	sessionRepo  := postgres.NewSessionRepo(pool)
-	auditRepo    := postgres.NewAuditRepo(pool)
+	userRepo        := postgres.NewUserRepo(pool)
+	siteRepo        := postgres.NewSiteRepo(pool)
+	siteAccessRepo  := postgres.NewSiteAuthorizationRepo(pool)
+	siteManagerRepo := postgres.NewSiteManagerRepository(pool)
+	gateRepo        := postgres.NewGateRepo(pool)
+	gateActRepo     := postgres.NewGateActionRepo(pool)
+	vehicleRepo     := postgres.NewVehicleRepo(pool)
+	invitationRepo  := postgres.NewInvitationRepo(pool)
+	bookingRepo     := postgres.NewBookingRepo(pool)
+	sessionRepo     := postgres.NewSessionRepo(pool)
+	auditRepo       := postgres.NewAuditRepo(pool)
 
 	// UniFi provider
 	var provider unifi.AccessProvider
@@ -74,9 +75,9 @@ func main() {
 	// Services
 	auditSvc      := service.NewAuditService(auditRepo)
 	authSvc       := service.NewAuthService(userRepo, cfg.JWTSecret, cfg.JWTExpiry)
-	siteSvc       := service.NewSiteService(siteRepo, siteAccessRepo, bookingRepo, sessionRepo)
+	siteSvc       := service.NewSiteService(siteRepo, siteAccessRepo, siteManagerRepo, bookingRepo, sessionRepo)
 	gateSvc       := service.NewGateService(gateRepo, gateActRepo, provider, auditSvc)
-	bookingSvc    := service.NewBookingService(bookingRepo, vehicleRepo, siteRepo, siteAccessRepo, auditSvc)
+	bookingSvc    := service.NewBookingService(bookingRepo, vehicleRepo, siteRepo, siteAccessRepo, siteManagerRepo, auditSvc)
 	invitationSvc := service.NewInvitationService(invitationRepo, auditSvc)
 	sessionSvc    := service.NewSessionService(pool, sessionRepo, gateRepo, vehicleRepo, bookingRepo, invitationRepo, auditSvc)
 

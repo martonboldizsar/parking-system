@@ -1,16 +1,27 @@
 // @ts-nocheck
 import type { PageServerLoad } from './$types';
+import { error, redirect } from '@sveltejs/kit';
 import { authApi } from '$lib/api';
 
 export const load = async ({ parent, url }: Parameters<PageServerLoad>[0]) => {
-    const { token } = await parent();
+    const { token, role } = await parent();
+
+    if (role !== 'admin') {
+        throw redirect(302, role === 'visitor' ? '/invitations' : '/dashboard');
+    }
 
     const filterEntity = url.searchParams.get('entity') ?? '';
     const filterEvent = url.searchParams.get('event') ?? '';
     const filterSearch = url.searchParams.get('q') ?? '';
 
     const res = await authApi(token, '/api/v1/audit');
-    let audit: Record<string, unknown>[] = res.ok ? await res.json() : [];
+    if (!res.ok) {
+        if (res.status === 403) {
+            throw error(403, 'Forbidden');
+        }
+        throw error(res.status, 'Failed to load audit log');
+    }
+    let audit: Record<string, unknown>[] = await res.json();
 
     if (filterEntity) audit = audit.filter((e: any) => e.EntityType === filterEntity);
     if (filterEvent) audit = audit.filter((e: any) => e.EventType === filterEvent);

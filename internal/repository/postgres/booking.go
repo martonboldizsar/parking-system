@@ -29,8 +29,10 @@ func (r *BookingRepo) Create(ctx context.Context, b *domain.Booking) error {
 
 func (r *BookingRepo) GetByID(ctx context.Context, id uuid.UUID) (*domain.Booking, error) {
 	row := r.db.QueryRow(ctx, `
-		SELECT id, site_id, vehicle_id, spot_label, start_at, end_at, status, invitation_id, created_at
-		FROM bookings WHERE id = $1`, id)
+		SELECT b.id, b.site_id, b.vehicle_id, v.license_plate, b.spot_label, b.start_at, b.end_at, b.status, b.invitation_id, b.created_at
+		FROM bookings b
+		JOIN vehicles v ON v.id = b.vehicle_id
+		WHERE b.id = $1`, id)
 	return scanBooking(row)
 }
 
@@ -58,38 +60,45 @@ func (r *BookingRepo) UpdateStatus(ctx context.Context, id uuid.UUID, status dom
 }
 
 func (r *BookingRepo) List(ctx context.Context, f repository.BookingFilter) ([]*domain.Booking, error) {
-	q := `SELECT id, site_id, vehicle_id, spot_label, start_at, end_at, status, invitation_id, created_at
-		  FROM bookings WHERE 1=1`
+	q := `SELECT b.id, b.site_id, b.vehicle_id, v.license_plate, b.spot_label, b.start_at, b.end_at, b.status, b.invitation_id, b.created_at
+		  FROM bookings b
+		  JOIN vehicles v ON v.id = b.vehicle_id
+		  WHERE 1=1`
 	args := []any{}
 	n := 1
 
 	if f.SiteID != nil {
-		q += " AND site_id = $" + itoa(n)
+		q += " AND b.site_id = $" + itoa(n)
 		args = append(args, *f.SiteID)
 		n++
 	}
 	if f.VehicleID != nil {
-		q += " AND vehicle_id = $" + itoa(n)
+		q += " AND b.vehicle_id = $" + itoa(n)
 		args = append(args, *f.VehicleID)
 		n++
 	}
+	if f.OwnerID != nil {
+		q += " AND b.vehicle_id IN (SELECT id FROM vehicles WHERE owner_id = $" + itoa(n) + ")"
+		args = append(args, *f.OwnerID)
+		n++
+	}
 	if f.Status != nil {
-		q += " AND status = $" + itoa(n)
+		q += " AND b.status = $" + itoa(n)
 		args = append(args, string(*f.Status))
 		n++
 	}
 	if f.From != nil {
-		q += " AND start_at >= $" + itoa(n)
+		q += " AND b.start_at >= $" + itoa(n)
 		args = append(args, *f.From)
 		n++
 	}
 	if f.Until != nil {
-		q += " AND end_at <= $" + itoa(n)
+		q += " AND b.end_at <= $" + itoa(n)
 		args = append(args, *f.Until)
 		n++
 	}
 
-	q += " ORDER BY start_at DESC"
+	q += " ORDER BY b.start_at DESC"
 	limit := f.Limit
 	if limit <= 0 || limit > 500 {
 		limit = 100
@@ -103,7 +112,7 @@ func (r *BookingRepo) List(ctx context.Context, f repository.BookingFilter) ([]*
 	}
 	defer rows.Close()
 
-	var out []*domain.Booking
+	out := make([]*domain.Booking, 0)
 	for rows.Next() {
 		b, err := scanBooking(rows)
 		if err != nil {
@@ -116,11 +125,12 @@ func (r *BookingRepo) List(ctx context.Context, f repository.BookingFilter) ([]*
 
 func (r *BookingRepo) FindActiveForVehicle(ctx context.Context, vehicleID uuid.UUID, at time.Time) (*domain.Booking, error) {
 	row := r.db.QueryRow(ctx, `
-		SELECT id, site_id, vehicle_id, spot_label, start_at, end_at, status, invitation_id, created_at
-		FROM bookings
-		WHERE vehicle_id = $1 AND status = 'confirmed'
-		  AND start_at <= $2 AND end_at > $2
-		ORDER BY start_at
+		SELECT b.id, b.site_id, b.vehicle_id, v.license_plate, b.spot_label, b.start_at, b.end_at, b.status, b.invitation_id, b.created_at
+		FROM bookings b
+		JOIN vehicles v ON v.id = b.vehicle_id
+		WHERE b.vehicle_id = $1 AND b.status = 'confirmed'
+		  AND b.start_at <= $2 AND b.end_at > $2
+		ORDER BY b.start_at
 		LIMIT 1`, vehicleID, at)
 	b, err := scanBooking(row)
 	if errors.Is(err, domain.ErrNotFound) {
@@ -131,16 +141,17 @@ func (r *BookingRepo) FindActiveForVehicle(ctx context.Context, vehicleID uuid.U
 
 func (r *BookingRepo) ListExpiredConfirmed(ctx context.Context, before time.Time) ([]*domain.Booking, error) {
 	rows, err := r.db.Query(ctx, `
-		SELECT id, site_id, vehicle_id, spot_label, start_at, end_at, status, invitation_id, created_at
-		FROM bookings
-		WHERE status = 'confirmed' AND end_at < $1
-		ORDER BY end_at`, before)
+		SELECT b.id, b.site_id, b.vehicle_id, v.license_plate, b.spot_label, b.start_at, b.end_at, b.status, b.invitation_id, b.created_at
+		FROM bookings b
+		JOIN vehicles v ON v.id = b.vehicle_id
+		WHERE b.status = 'confirmed' AND b.end_at < $1
+		ORDER BY b.end_at`, before)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
 
-	var out []*domain.Booking
+	out := make([]*domain.Booking, 0)
 	for rows.Next() {
 		b, err := scanBooking(rows)
 		if err != nil {
@@ -229,7 +240,7 @@ func scanBooking(s bookingScanner) (*domain.Booking, error) {
 	var b domain.Booking
 	var status string
 	err := s.Scan(
-		&b.ID, &b.SiteID, &b.VehicleID, &b.SpotLabel,
+		&b.ID, &b.SiteID, &b.VehicleID, &b.LicensePlate, &b.SpotLabel,
 		&b.StartAt, &b.EndAt, &status, &b.InvitationID, &b.CreatedAt,
 	)
 	if errors.Is(err, pgx.ErrNoRows) {

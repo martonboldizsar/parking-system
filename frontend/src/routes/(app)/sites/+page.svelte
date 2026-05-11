@@ -4,6 +4,11 @@
     import { page } from "$app/state";
 
     let { data, form } = $props();
+    const isAdmin = $derived((data as any).role === "admin");
+    const isSiteManager = $derived((data as any).role === "site_manager");
+    const canSimulateLpr = $derived(
+        (data as any).role === "admin" || (data as any).role === "operator",
+    );
 
     // Site creation form
     let siteName = $state("");
@@ -58,13 +63,15 @@
 <div class="p-6 md:p-8 space-y-6">
     <div class="flex items-center justify-between">
         <h1 class="text-xl font-semibold text-slate-900">Sites & Gates</h1>
-        <button
-            onclick={() => (showSiteForm = !showSiteForm)}
-            class="flex items-center gap-2 rounded-lg bg-cyan-600 px-4 py-2 text-sm font-medium text-white hover:bg-cyan-700 transition-colors"
-        >
-            <i class={showSiteForm ? "ri-close-line" : "ri-add-line"}></i>
-            {showSiteForm ? "Cancel" : "New Site"}
-        </button>
+        {#if isAdmin}
+            <button
+                onclick={() => (showSiteForm = !showSiteForm)}
+                class="flex items-center gap-2 rounded-lg bg-cyan-600 px-4 py-2 text-sm font-medium text-white hover:bg-cyan-700 transition-colors"
+            >
+                <i class={showSiteForm ? "ri-close-line" : "ri-add-line"}></i>
+                {showSiteForm ? "Cancel" : "New Site"}
+            </button>
+        {/if}
     </div>
 
     <!-- Notifications -->
@@ -106,7 +113,7 @@
     {/if}
 
     <!-- Create site form -->
-    {#if showSiteForm}
+    {#if isAdmin && showSiteForm}
         <div class="bg-white rounded-xl border shadow-sm p-5">
             <h2 class="font-semibold text-slate-800 mb-4">Create Site</h2>
             <form
@@ -232,55 +239,59 @@
                                 )?.Name ?? ""}
                             </span>
                         </h2>
-                        <button
-                            onclick={() => (showGateForm = !showGateForm)}
-                            class="flex items-center gap-1 rounded-lg border px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50 transition-colors"
-                        >
-                            <i
-                                class={showGateForm
-                                    ? "ri-close-line"
-                                    : "ri-add-line"}
-                            ></i>
-                            {showGateForm ? "Cancel" : "Add Gate"}
-                        </button>
-                    </div>
-
-                    <div class="px-5 py-4 border-b bg-slate-50">
-                        <form
-                            method="POST"
-                            action="?/updateCapacity"
-                            class="flex flex-col sm:flex-row sm:items-end gap-3"
-                        >
-                            <input
-                                type="hidden"
-                                name="site_id"
-                                value={selectedSiteId}
-                            />
-                            <div>
-                                <label
-                                    for="capacity-slots"
-                                    class="block text-xs font-medium text-slate-600 mb-1"
-                                    >Total slots for this site</label
-                                >
-                                <input
-                                    id="capacity-slots"
-                                    type="number"
-                                    min="0"
-                                    name="total_slots"
-                                    bind:value={capacitySlots}
-                                    class="w-full sm:w-48 rounded-lg border border-slate-300 px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-cyan-500"
-                                />
-                            </div>
+                        {#if isSiteManager}
                             <button
-                                type="submit"
-                                class="rounded-lg border border-slate-300 bg-white px-4 py-2 text-sm text-slate-700 hover:bg-slate-100 transition-colors"
+                                onclick={() => (showGateForm = !showGateForm)}
+                                class="flex items-center gap-1 rounded-lg border px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50 transition-colors"
                             >
-                                Update capacity
+                                <i
+                                    class={showGateForm
+                                        ? "ri-close-line"
+                                        : "ri-add-line"}
+                                ></i>
+                                {showGateForm ? "Cancel" : "Add Gate"}
                             </button>
-                        </form>
+                        {/if}
                     </div>
 
-                    {#if showGateForm}
+                    {#if isAdmin}
+                        <div class="px-5 py-4 border-b bg-slate-50">
+                            <form
+                                method="POST"
+                                action="?/updateCapacity"
+                                class="flex flex-col sm:flex-row sm:items-end gap-3"
+                            >
+                                <input
+                                    type="hidden"
+                                    name="site_id"
+                                    value={selectedSiteId}
+                                />
+                                <div>
+                                    <label
+                                        for="capacity-slots"
+                                        class="block text-xs font-medium text-slate-600 mb-1"
+                                        >Total slots for this site</label
+                                    >
+                                    <input
+                                        id="capacity-slots"
+                                        type="number"
+                                        min="0"
+                                        name="total_slots"
+                                        bind:value={capacitySlots}
+                                        class="w-full sm:w-48 rounded-lg border border-slate-300 px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-cyan-500"
+                                    />
+                                </div>
+                                <button
+                                    type="submit"
+                                    class="rounded-lg border border-slate-300 bg-white px-4 py-2 text-sm text-slate-700 hover:bg-slate-100 transition-colors"
+                                >
+                                    Update capacity
+                                </button>
+                            </form>
+                        </div>
+                    {/if}
+
+                    {#if isSiteManager && showGateForm}
                         <div class="px-5 py-4 border-b bg-slate-50">
                             <form
                                 method="POST"
@@ -455,104 +466,107 @@
                     </div>
                 </div>
 
-                <!-- LPR Simulation (noop mode only) -->
-                <div class="bg-white rounded-xl border shadow-sm">
-                    <div
-                        class="px-5 py-4 border-b flex items-center justify-between"
-                    >
-                        <div>
-                            <h2 class="font-semibold text-slate-800">
-                                LPR Simulation
-                            </h2>
-                            <p class="text-xs text-slate-500 mt-0.5">
-                                Noop mode only — injects a fake camera event
-                            </p>
-                        </div>
-                        <button
-                            onclick={() => (showSimForm = !showSimForm)}
-                            class="flex items-center gap-1 rounded-lg border px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50 transition-colors"
+                {#if canSimulateLpr}
+                    <!-- LPR Simulation (noop mode only) -->
+                    <div class="bg-white rounded-xl border shadow-sm">
+                        <div
+                            class="px-5 py-4 border-b flex items-center justify-between"
                         >
-                            <i class="ri-radar-line mr-0.5"></i>
-                            {showSimForm ? "Hide" : "Simulate"}
-                        </button>
-                    </div>
-                    {#if showSimForm}
-                        <div class="p-5">
-                            <form
-                                method="POST"
-                                action="?/simulateLpr"
-                                class="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-3 items-end"
+                            <div>
+                                <h2 class="font-semibold text-slate-800">
+                                    LPR Simulation
+                                </h2>
+                                <p class="text-xs text-slate-500 mt-0.5">
+                                    Noop mode only — injects a fake camera event
+                                </p>
+                            </div>
+                            <button
+                                onclick={() => (showSimForm = !showSimForm)}
+                                class="flex items-center gap-1 rounded-lg border px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50 transition-colors"
                             >
-                                <div>
-                                    <label
-                                        for="sim-plate"
-                                        class="block text-xs font-medium text-slate-600 mb-1"
-                                        >License Plate *</label
-                                    >
-                                    <input
-                                        id="sim-plate"
-                                        type="text"
-                                        name="license_plate"
-                                        bind:value={simPlate}
-                                        required
-                                        placeholder="AB-123-CD"
-                                        class="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-cyan-500"
-                                    />
-                                </div>
-                                <div>
-                                    <label
-                                        for="sim-direction"
-                                        class="block text-xs font-medium text-slate-600 mb-1"
-                                        >Direction</label
-                                    >
-                                    <select
-                                        id="sim-direction"
-                                        name="direction"
-                                        bind:value={simDirection}
-                                        class="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-cyan-500"
-                                    >
-                                        <option value="entry">Entry</option>
-                                        <option value="exit">Exit</option>
-                                    </select>
-                                </div>
-                                <div>
-                                    <label
-                                        for="sim-door-id"
-                                        class="block text-xs font-medium text-slate-600 mb-1"
-                                        >UniFi Door ID *</label
-                                    >
-                                    <input
-                                        id="sim-door-id"
-                                        type="text"
-                                        name="unifi_door_id"
-                                        bind:value={simDoorId}
-                                        placeholder={firstGateDoorId ||
-                                            "door-entry-01"}
-                                        class="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-cyan-500"
-                                    />
-                                </div>
-                                <button
-                                    type="submit"
-                                    class="rounded-lg bg-cyan-600 px-4 py-2 text-sm font-medium text-white hover:bg-cyan-700 transition-colors"
-                                >
-                                    <i class="ri-send-plane-line mr-1"></i>Fire
-                                    Event
-                                </button>
-                            </form>
-                            {#if data.gates.length > 0}
-                                <div class="mt-3 text-xs text-slate-500">
-                                    Gate door IDs on this site:
-                                    {#each data.gates as gate}
-                                        <code
-                                            class="ml-1 bg-slate-100 px-1 rounded font-mono"
-                                            >{(gate as any).UnifiDoorID}</code
-                                        >
-                                    {/each}
-                                </div>
-                            {/if}
+                                <i class="ri-radar-line mr-0.5"></i>
+                                {showSimForm ? "Hide" : "Simulate"}
+                            </button>
                         </div>
-                    {/if}
-                </div>
+                        {#if showSimForm}
+                            <div class="p-5">
+                                <form
+                                    method="POST"
+                                    action="?/simulateLpr"
+                                    class="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-3 items-end"
+                                >
+                                    <div>
+                                        <label
+                                            for="sim-plate"
+                                            class="block text-xs font-medium text-slate-600 mb-1"
+                                            >License Plate *</label
+                                        >
+                                        <input
+                                            id="sim-plate"
+                                            type="text"
+                                            name="license_plate"
+                                            bind:value={simPlate}
+                                            required
+                                            placeholder="AB-123-CD"
+                                            class="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-cyan-500"
+                                        />
+                                    </div>
+                                    <div>
+                                        <label
+                                            for="sim-direction"
+                                            class="block text-xs font-medium text-slate-600 mb-1"
+                                            >Direction</label
+                                        >
+                                        <select
+                                            id="sim-direction"
+                                            name="direction"
+                                            bind:value={simDirection}
+                                            class="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-cyan-500"
+                                        >
+                                            <option value="entry">Entry</option>
+                                            <option value="exit">Exit</option>
+                                        </select>
+                                    </div>
+                                    <div>
+                                        <label
+                                            for="sim-door-id"
+                                            class="block text-xs font-medium text-slate-600 mb-1"
+                                            >UniFi Door ID *</label
+                                        >
+                                        <input
+                                            id="sim-door-id"
+                                            type="text"
+                                            name="unifi_door_id"
+                                            bind:value={simDoorId}
+                                            placeholder={firstGateDoorId ||
+                                                "door-entry-01"}
+                                            class="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-cyan-500"
+                                        />
+                                    </div>
+                                    <button
+                                        type="submit"
+                                        class="rounded-lg bg-cyan-600 px-4 py-2 text-sm font-medium text-white hover:bg-cyan-700 transition-colors"
+                                    >
+                                        <i class="ri-send-plane-line mr-1"
+                                        ></i>Fire Event
+                                    </button>
+                                </form>
+                                {#if data.gates.length > 0}
+                                    <div class="mt-3 text-xs text-slate-500">
+                                        Gate door IDs on this site:
+                                        {#each data.gates as gate}
+                                            <code
+                                                class="ml-1 bg-slate-100 px-1 rounded font-mono"
+                                                >{(gate as any)
+                                                    .UnifiDoorID}</code
+                                            >
+                                        {/each}
+                                    </div>
+                                {/if}
+                            </div>
+                        {/if}
+                    </div>
+                {/if}
             {:else}
                 <div
                     class="bg-white rounded-xl border shadow-sm p-12 text-center text-slate-400"

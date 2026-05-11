@@ -33,11 +33,12 @@ type CreateBookingRequest struct {
 }
 
 type bookingService struct {
-	bookings   repository.BookingRepository
-	vehicles   repository.VehicleRepository
-	sites      repository.SiteRepository
-	siteAccess repository.SiteAuthorizationRepository
-	audit      AuditService
+	bookings     repository.BookingRepository
+	vehicles     repository.VehicleRepository
+	sites        repository.SiteRepository
+	siteAccess   repository.SiteAuthorizationRepository
+	siteManagers repository.SiteManagerRepository
+	audit        AuditService
 }
 
 // NewBookingService returns a new BookingService.
@@ -46,14 +47,16 @@ func NewBookingService(
 	vehicles repository.VehicleRepository,
 	sites repository.SiteRepository,
 	siteAccess repository.SiteAuthorizationRepository,
+	siteManagers repository.SiteManagerRepository,
 	audit AuditService,
 ) BookingService {
 	return &bookingService{
-		bookings:   bookings,
-		vehicles:   vehicles,
-		sites:      sites,
-		siteAccess: siteAccess,
-		audit:      audit,
+		bookings:     bookings,
+		vehicles:     vehicles,
+		sites:        sites,
+		siteAccess:   siteAccess,
+		siteManagers: siteManagers,
+		audit:        audit,
 	}
 }
 
@@ -65,7 +68,27 @@ func (s *bookingService) CreateBooking(ctx context.Context, req CreateBookingReq
 		return nil, fmt.Errorf("%w: end_at must be after start_at", domain.ErrInvalidInput)
 	}
 
-	if req.ActorRole != domain.RoleAdmin {
+	// Visitors and operators cannot create bookings
+	if req.ActorRole == domain.RoleVisitor || req.ActorRole == domain.RoleOperator {
+		return nil, domain.ErrForbidden
+	}
+
+	// Authorization check
+	if req.ActorRole == domain.RoleAdmin {
+		// Admin can do anything
+	} else if req.ActorRole == domain.RoleSiteManager {
+		// Site managers can only create bookings for their assigned sites
+		if s.siteManagers != nil {
+			isManager, err := s.siteManagers.CheckByUserAndSite(ctx, req.ActorID, req.SiteID)
+			if err != nil {
+				return nil, err
+			}
+			if !isManager {
+				return nil, domain.ErrForbidden
+			}
+		}
+	} else {
+		// RoleUser and RoleOperator need explicit authorization
 		authorized, err := s.siteAccess.IsAuthorized(ctx, req.ActorID, req.SiteID)
 		if err != nil {
 			return nil, err

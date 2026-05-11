@@ -86,7 +86,7 @@ func NewRouter(cfg *config.Config, svc Services, log *slog.Logger) http.Handler 
 
 		// Gates
 		r.Get("/api/v1/gates", listGatesHandler(svc.Gates, svc.Sites))
-		r.Post("/api/v1/gates", createGateHandler(svc.Gates))
+		r.Post("/api/v1/gates", createGateHandler(svc.Gates, svc.Sites))
 		r.Get("/api/v1/gates/{id}", getGateHandler(svc.Gates))
 		r.Post("/api/v1/gates/{id}/unlock", unlockGateHandler(svc.Gates))
 
@@ -98,14 +98,14 @@ func NewRouter(cfg *config.Config, svc Services, log *slog.Logger) http.Handler 
 			r.Use(middleware.RequireRole(string(domain.RoleAdmin)))
 			r.Post("/api/v1/auth/users", createUserHandler(svc.Auth))
 		})
-	})
 
-	// Dev simulation endpoints — only registered when a Simulator is provided (noop mode).
-	if svc.Simulator != nil {
-		log.Warn("dev simulation endpoints enabled — DO NOT use in production",
-			"prefix", "/api/v1/dev")
-		r.Post("/api/v1/dev/simulate/lpr", simulateLPRHandler(svc.Simulator))
-	}
+		// Dev simulation endpoints — only registered when a Simulator is provided (noop mode).
+		if svc.Simulator != nil {
+			log.Warn("dev simulation endpoints enabled — DO NOT use in production",
+				"prefix", "/api/v1/dev")
+			r.Post("/api/v1/dev/simulate/lpr", simulateLPRHandler(svc.Simulator))
+		}
+	})
 
 	return r
 }
@@ -173,6 +173,26 @@ func actorRole(r *http.Request) domain.UserRole {
 		role = fmt.Sprint(v)
 	}
 	return domain.UserRole(role)
+}
+
+func actorEmail(r *http.Request) string {
+	claims, ok := middleware.ClaimsFromContext(r.Context())
+	if !ok {
+		return ""
+	}
+	rawEmail, ok := claims["email"]
+	if !ok {
+		return ""
+	}
+
+	switch v := rawEmail.(type) {
+	case string:
+		return v
+	case []byte:
+		return string(v)
+	default:
+		return fmt.Sprint(v)
+	}
 }
 
 func authorizedSiteSet(ctx context.Context, sites service.SiteService, userID uuid.UUID, role domain.UserRole) (map[uuid.UUID]struct{}, error) {
@@ -308,6 +328,11 @@ func createSiteHandler(sites service.SiteService) http.HandlerFunc {
 		TotalSlots  int    `json:"total_slots"`
 	}
 	return func(w http.ResponseWriter, r *http.Request) {
+		if actorRole(r) != domain.RoleAdmin {
+			writeError(w, http.StatusForbidden, domain.ErrForbidden.Error())
+			return
+		}
+
 		var req request
 		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 			writeError(w, http.StatusBadRequest, "invalid request body")
@@ -463,7 +488,12 @@ func revokeSiteAuthorizationHandler(sites service.SiteService) http.HandlerFunc 
 
 func listSessionsHandler(sessions service.SessionService, sites service.SiteService) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		list, err := sessions.ListSessions(r.Context(), repository.SessionFilter{Limit: 50})
+		filter := repository.SessionFilter{Limit: 50}
+		if actorRole(r) == domain.RoleUser {
+			aID := actorID(r)
+			filter.OwnerID = &aID
+		}
+		list, err := sessions.ListSessions(r.Context(), filter)
 		if err != nil {
 			writeError(w, http.StatusInternalServerError, err.Error())
 			return
@@ -547,7 +577,12 @@ func endSessionHandler(sessions service.SessionService) http.HandlerFunc {
 
 func listBookingsHandler(bookings service.BookingService, sites service.SiteService) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		list, err := bookings.ListBookings(r.Context(), repository.BookingFilter{Limit: 50})
+		filter := repository.BookingFilter{Limit: 50}
+		if actorRole(r) == domain.RoleUser {
+			aID := actorID(r)
+			filter.OwnerID = &aID
+		}
+		list, err := bookings.ListBookings(r.Context(), filter)
 		if err != nil {
 			writeError(w, http.StatusInternalServerError, err.Error())
 			return
@@ -638,7 +673,28 @@ func cancelBookingHandler(bookings service.BookingService) http.HandlerFunc {
 
 func listInvitationsHandler(invitations service.InvitationService) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		list, err := invitations.ListInvitations(r.Context(), repository.InvitationFilter{Limit: 50})
+		filter := repository.InvitationFilter{Limit: 50}
+		switch actorRole(r) {
+		case domain.RoleVisitor:
+			email := actorEmail(r)
+			if email == "" {
+				writeError(w, http.StatusForbidden, domain.ErrForbidden.Error())
+				return
+			}
+			filter.VisitorEmail = &email
+		case domain.RoleUser:
+			aID := actorID(r)
+			email := actorEmail(r)
+			if email == "" {
+				writeError(w, http.StatusForbidden, domain.ErrForbidden.Error())
+				return
+			}
+			filter.InviterID = &aID
+			filter.VisitorEmail = &email
+			filter.OwnedByActor = true
+		}
+
+		list, err := invitations.ListInvitations(r.Context(), filter)
 		if err != nil {
 			writeError(w, http.StatusInternalServerError, err.Error())
 			return
@@ -653,6 +709,8 @@ func createInvitationHandler(invitations service.InvitationService) http.Handler
 		SiteID       uuid.UUID `json:"site_id"`
 		ValidFrom    time.Time `json:"valid_from"`
 		ValidUntil   time.Time `json:"valid_until"`
+		VisitorName  string    `json:"visitor_name"`
+		VisitorEmail string    `json:"visitor_email"`
 	}
 	return func(w http.ResponseWriter, r *http.Request) {
 		var req request
@@ -665,7 +723,10 @@ func createInvitationHandler(invitations service.InvitationService) http.Handler
 			SiteID:       req.SiteID,
 			ValidFrom:    req.ValidFrom,
 			ValidUntil:   req.ValidUntil,
+			VisitorName:  req.VisitorName,
+			VisitorEmail: req.VisitorEmail,
 			ActorID:      actorID(r),
+			ActorRole:    actorRole(r),
 		})
 		if err != nil {
 			writeError(w, httpStatusForError(err), err.Error())
@@ -720,7 +781,7 @@ func acceptInvitationHandler(invitations service.InvitationService) http.Handler
 
 // ── gates ─────────────────────────────────
 
-func createGateHandler(gates service.GateService) http.HandlerFunc {
+func createGateHandler(gates service.GateService, sites service.SiteService) http.HandlerFunc {
 	type request struct {
 		SiteID        uuid.UUID            `json:"site_id"`
 		Name          string               `json:"name"`
@@ -729,6 +790,11 @@ func createGateHandler(gates service.GateService) http.HandlerFunc {
 		Direction     domain.GateDirection `json:"direction"`
 	}
 	return func(w http.ResponseWriter, r *http.Request) {
+		if actorRole(r) != domain.RoleSiteManager {
+			writeError(w, http.StatusForbidden, domain.ErrForbidden.Error())
+			return
+		}
+
 		var req request
 		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 			writeError(w, http.StatusBadRequest, "invalid request body")
@@ -741,6 +807,17 @@ func createGateHandler(gates service.GateService) http.HandlerFunc {
 		if req.Direction == "" {
 			req.Direction = domain.DirectionBoth
 		}
+
+		authorized, err := sites.IsAuthorized(r.Context(), actorID(r), req.SiteID, actorRole(r))
+		if err != nil {
+			writeError(w, httpStatusForError(err), err.Error())
+			return
+		}
+		if !authorized {
+			writeError(w, http.StatusForbidden, domain.ErrForbidden.Error())
+			return
+		}
+
 		gate, err := gates.CreateGate(r.Context(), req.SiteID, req.Name, req.UnifiDeviceID, req.UnifiDoorID, req.Direction)
 		if err != nil {
 			writeError(w, httpStatusForError(err), err.Error())
@@ -797,6 +874,12 @@ func unlockGateHandler(gates service.GateService) http.HandlerFunc {
 		Reason string `json:"reason"`
 	}
 	return func(w http.ResponseWriter, r *http.Request) {
+		// Operators only
+		if actorRole(r) != domain.RoleOperator && actorRole(r) != domain.RoleAdmin {
+			writeError(w, http.StatusForbidden, domain.ErrForbidden.Error())
+			return
+		}
+
 		id, err := parseUUID(chi.URLParam(r, "id"))
 		if err != nil {
 			writeError(w, http.StatusBadRequest, "invalid id")
@@ -817,6 +900,11 @@ func unlockGateHandler(gates service.GateService) http.HandlerFunc {
 
 func listAuditHandler(audit service.AuditService) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
+		if actorRole(r) != domain.RoleAdmin {
+			writeError(w, http.StatusForbidden, domain.ErrForbidden.Error())
+			return
+		}
+
 		list, err := audit.List(r.Context(), repository.AuditFilter{Limit: 100})
 		if err != nil {
 			writeError(w, http.StatusInternalServerError, err.Error())
@@ -846,6 +934,11 @@ func simulateLPRHandler(sim LPRSimulator) http.HandlerFunc {
 		UnifiDoorID  string `json:"unifi_door_id"`
 	}
 	return func(w http.ResponseWriter, r *http.Request) {
+		role := actorRole(r)
+		if role != domain.RoleAdmin && role != domain.RoleOperator {
+			writeError(w, http.StatusForbidden, domain.ErrForbidden.Error())
+			return
+		}
 		var req request
 		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 			writeError(w, http.StatusBadRequest, "invalid request body")

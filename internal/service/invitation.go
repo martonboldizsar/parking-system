@@ -31,7 +31,10 @@ type CreateInvitationRequest struct {
 	SiteID       uuid.UUID
 	ValidFrom    time.Time
 	ValidUntil   time.Time
+	VisitorName  string
+	VisitorEmail string
 	ActorID      uuid.UUID
+	ActorRole    domain.UserRole
 	Note         string
 }
 
@@ -50,6 +53,11 @@ func (s *invitationService) CreateInvitation(ctx context.Context, req CreateInvi
 		return nil, domain.ErrUnauthorized
 	}
 
+	// Only admin, site_manager, and user roles can create invitations
+	if req.ActorRole != domain.RoleAdmin && req.ActorRole != domain.RoleSiteManager && req.ActorRole != domain.RoleUser {
+		return nil, domain.ErrForbidden
+	}
+
 	if !req.ValidUntil.After(req.ValidFrom) {
 		return nil, fmt.Errorf("%w: valid_until must be after valid_from", domain.ErrInvalidInput)
 	}
@@ -62,6 +70,8 @@ func (s *invitationService) CreateInvitation(ctx context.Context, req CreateInvi
 	inv := &domain.Invitation{
 		ID:           uuid.New(),
 		InviterID:    req.ActorID,
+		VisitorName:  req.VisitorName,
+		VisitorEmail: req.VisitorEmail,
 		LicensePlate: req.LicensePlate,
 		SiteID:       req.SiteID,
 		Token:        tok,

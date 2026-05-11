@@ -1,5 +1,11 @@
 <script lang="ts">
-    import { fmtDate, short, statusBadge, siteName } from "$lib/utils";
+    import {
+        fmtDate,
+        short,
+        statusBadge,
+        siteName,
+        vehicleDisplay,
+    } from "$lib/utils";
 
     let { data } = $props();
 
@@ -103,7 +109,8 @@
                         <tr
                             class="border-b bg-slate-50 text-left text-xs text-slate-500 uppercase tracking-wide"
                         >
-                            <th class="px-4 py-2">ID</th>
+                            <th class="px-4 py-2">Session ID</th>
+                            <th class="px-4 py-2">Vehicle</th>
                             <th class="px-4 py-2">Site</th>
                             <th class="px-4 py-2">Entry</th>
                             <th class="px-4 py-2">Status</th>
@@ -118,6 +125,26 @@
                                     class="px-4 py-2.5 font-mono text-xs text-slate-500"
                                     >{short((s as any).ID)}</td
                                 >
+                                <td
+                                    class="px-4 py-2.5 font-mono text-xs text-slate-500"
+                                >
+                                    <div>
+                                        {vehicleDisplay(
+                                            "admin",
+                                            (s as any).VehicleID,
+                                            (s as any).LicensePlate,
+                                        ).primary}
+                                    </div>
+                                    <div
+                                        class="text-[11px] text-slate-600 font-semibold"
+                                    >
+                                        {vehicleDisplay(
+                                            "admin",
+                                            (s as any).VehicleID,
+                                            (s as any).LicensePlate,
+                                        ).secondary}
+                                    </div>
+                                </td>
                                 <td class="px-4 py-2.5 text-slate-700"
                                     >{siteName(
                                         data.sites,
@@ -140,7 +167,7 @@
                         {:else}
                             <tr
                                 ><td
-                                    colspan="4"
+                                    colspan="5"
                                     class="px-4 py-6 text-center text-slate-400 text-sm"
                                     >No sessions yet</td
                                 ></tr

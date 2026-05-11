@@ -2,6 +2,7 @@
 import { redirect } from '@sveltejs/kit';
 import type { LayoutServerLoad } from './$types';
 import { AUTH_COOKIE, authApi } from '$lib/api';
+import { roleFromJWT } from '$lib/roles';
 
 export const load = async ({ cookies, url }: Parameters<LayoutServerLoad>[0]) => {
     const token = cookies.get(AUTH_COOKIE);
@@ -14,5 +15,7 @@ export const load = async ({ cookies, url }: Parameters<LayoutServerLoad>[0]) =>
     const sites: { ID: string; Name: string; Description: string; TotalSlots: number }[] =
         sitesRes.ok ? await sitesRes.json() : [];
 
-    return { token, sites };
+    const role = roleFromJWT(token);
+
+    return { token, sites, role };
 };

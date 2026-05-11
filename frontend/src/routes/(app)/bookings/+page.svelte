@@ -5,19 +5,16 @@
         statusBadge,
         duration,
         siteName,
+        vehicleDisplay,
     } from "$lib/utils";
 
     let { data, form } = $props();
-
-    let createSiteId = $state("");
-    let createPlate = $state("");
-    let createSpotLabel = $state("");
-    let createStartAt = $state("");
-    let createEndAt = $state("");
+    const isAdmin = $derived((data as any).role === "admin");
 
     let q = $state("");
     let status = $state("");
     let siteId = $state("");
+    let metricsSiteId = $state("");
     let from = $state("");
     let to = $state("");
 
@@ -25,22 +22,10 @@
         q = data.filters.q ?? "";
         status = data.filters.status ?? "";
         siteId = data.filters.site_id ?? "";
+        metricsSiteId =
+            data.filters.metrics_site_id ?? data.selectedSiteId ?? "";
         from = data.filters.from ?? "";
         to = data.filters.to ?? "";
-
-        createSiteId = data.selectedSiteId ?? data.sites[0]?.ID ?? "";
-
-        if (!createStartAt) {
-            const now = new Date();
-            const inOneHour = new Date(now.getTime() + 60 * 60 * 1000);
-            createStartAt = now.toISOString().slice(0, 16);
-            createEndAt = inOneHour.toISOString().slice(0, 16);
-        }
-
-        if (form?.ok && form?.action === "create") {
-            createPlate = "";
-            createSpotLabel = "";
-        }
     });
 
     const total = $derived(data.bookings.length);
@@ -48,6 +33,30 @@
     const metrics = $derived((data.slotMetrics ?? {}) as any);
     const metricsBookings = $derived((metrics.Bookings ?? []) as any[]);
     const activeSessions = $derived((metrics.ActiveSessions ?? []) as any[]);
+    const selectedMetricsSiteName = $derived(
+        siteName(data.sites, data.selectedSiteId),
+    );
+    const chosenSpotStates = $derived.by(() => {
+        const grouped = new Map<string, { label: string; count: number }>();
+        for (const b of metricsBookings) {
+            const label = String((b as any).SpotLabel ?? "").trim();
+            if (!label) continue;
+            const current = grouped.get(label);
+            if (current) {
+                current.count += 1;
+            } else {
+                grouped.set(label, { label, count: 1 });
+            }
+        }
+        return Array.from(grouped.values()).sort((a, b) =>
+            a.label.localeCompare(b.label),
+        );
+    });
+
+    function refreshSlotStatus(event: Event) {
+        const select = event.currentTarget as HTMLSelectElement | null;
+        select?.form?.requestSubmit();
+    }
 </script>
 
 <svelte:head><title>Bookings — ParkingOS</title></svelte:head>
@@ -62,129 +71,35 @@
         </div>
     </div>
 
-    {#if form?.error}
-        <div
-            class="rounded-lg bg-red-50 border border-red-200 px-4 py-3 text-sm text-red-700"
-        >
-            <i class="ri-error-warning-line mr-1"></i>{form.error}
-        </div>
-    {/if}
-
-    {#if form?.ok && form?.action === "create"}
-        <div
-            class="rounded-lg bg-green-50 border border-green-200 px-4 py-3 text-sm text-green-800"
-        >
-            <i class="ri-checkbox-circle-line mr-1"></i>Booking created.
-        </div>
-    {/if}
-
     <div class="grid lg:grid-cols-3 gap-5">
-        <div class="lg:col-span-2 bg-white rounded-xl border shadow-sm p-4">
-            <h2 class="font-semibold text-slate-800 mb-3">Create Booking</h2>
-            <form
-                method="POST"
-                action="?/create"
-                class="grid md:grid-cols-5 gap-3 items-end"
-            >
-                <div>
-                    <label
-                        for="create-site"
-                        class="block text-xs font-medium text-slate-600 mb-1"
-                        >Site</label
-                    >
-                    <select
-                        id="create-site"
-                        name="site_id"
-                        bind:value={createSiteId}
-                        class="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-cyan-500"
-                        required
-                    >
-                        <option value="" disabled>Select site</option>
-                        {#each data.sites as site}
-                            <option value={site.ID}>{site.Name}</option>
-                        {/each}
-                    </select>
-                </div>
-
-                <div>
-                    <label
-                        for="create-plate"
-                        class="block text-xs font-medium text-slate-600 mb-1"
-                        >License plate</label
-                    >
-                    <input
-                        id="create-plate"
-                        type="text"
-                        name="license_plate"
-                        bind:value={createPlate}
-                        placeholder="ABC-123"
-                        class="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm uppercase focus:outline-none focus:ring-2 focus:ring-cyan-500"
-                        required
-                    />
-                </div>
-
-                <div>
-                    <label
-                        for="create-spot"
-                        class="block text-xs font-medium text-slate-600 mb-1"
-                        >Spot label</label
-                    >
-                    <input
-                        id="create-spot"
-                        type="text"
-                        name="spot_label"
-                        bind:value={createSpotLabel}
-                        placeholder="A-12"
-                        class="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-cyan-500"
-                    />
-                </div>
-
-                <div>
-                    <label
-                        for="create-start"
-                        class="block text-xs font-medium text-slate-600 mb-1"
-                        >Start</label
-                    >
-                    <input
-                        id="create-start"
-                        type="datetime-local"
-                        name="start_at"
-                        bind:value={createStartAt}
-                        class="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-cyan-500"
-                        required
-                    />
-                </div>
-
-                <div>
-                    <label
-                        for="create-end"
-                        class="block text-xs font-medium text-slate-600 mb-1"
-                        >End</label
-                    >
-                    <input
-                        id="create-end"
-                        type="datetime-local"
-                        name="end_at"
-                        bind:value={createEndAt}
-                        class="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-cyan-500"
-                        required
-                    />
-                </div>
-
-                <div class="md:col-span-5">
-                    <button
-                        type="submit"
-                        class="rounded-lg bg-slate-900 px-4 py-2 text-sm text-white font-medium hover:bg-slate-800 transition-colors"
-                    >
-                        <i class="ri-calendar-check-line mr-1"></i>Create
-                        booking
-                    </button>
-                </div>
-            </form>
-        </div>
-
         <div class="bg-white rounded-xl border shadow-sm p-4 space-y-3">
-            <h2 class="font-semibold text-slate-800">Slot Status</h2>
+            <div class="flex items-center justify-between gap-2">
+                <h2 class="font-semibold text-slate-800">Slot Status</h2>
+                <span class="text-xs text-slate-500"
+                    >{selectedMetricsSiteName}</span
+                >
+            </div>
+
+            <form method="GET" class="grid grid-cols-1 gap-2">
+                <input type="hidden" name="q" value={q} />
+                <input type="hidden" name="status" value={status} />
+                <input type="hidden" name="site_id" value={siteId} />
+                <input type="hidden" name="from" value={from} />
+                <input type="hidden" name="to" value={to} />
+                <select
+                    id="metrics-site"
+                    name="metrics_site_id"
+                    bind:value={metricsSiteId}
+                    onchange={refreshSlotStatus}
+                    class="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-cyan-500"
+                >
+                    <option value="">Choose site</option>
+                    {#each data.sites as site}
+                        <option value={site.ID}>{site.Name}</option>
+                    {/each}
+                </select>
+            </form>
+
             {#if data.slotMetrics}
                 <div class="grid grid-cols-2 gap-2">
                     <div class="rounded-lg bg-slate-50 px-3 py-2">
@@ -215,6 +130,19 @@
                     </div>
                 </div>
 
+                <div
+                    class="rounded-lg border border-emerald-200 bg-emerald-50 px-3 py-2"
+                >
+                    <div
+                        class="text-xs text-emerald-700 uppercase tracking-wide"
+                    >
+                        Free / all
+                    </div>
+                    <div class="text-lg font-semibold text-emerald-800">
+                        {metrics.AvailableNow ?? 0}/{metrics.TotalSlots ?? 0}
+                    </div>
+                </div>
+
                 <div>
                     <h3
                         class="text-xs font-semibold text-slate-500 uppercase tracking-wide mb-1"
@@ -229,6 +157,11 @@
                                 <span class="font-mono text-slate-700"
                                     >{(s as any).LicensePlate}</span
                                 >
+                                {#if isAdmin}
+                                    <span class="text-slate-400">
+                                        ({short((s as any).VehicleID)})
+                                    </span>
+                                {/if}
                                 <span class="text-slate-500">
                                     · in since {fmtDate(
                                         (s as any).EntryAt,
@@ -256,6 +189,11 @@
                             >
                                 <div class="font-mono text-slate-700">
                                     {(b as any).LicensePlate}
+                                    {#if isAdmin}
+                                        <span class="text-slate-400">
+                                            ({short((b as any).VehicleID)})
+                                        </span>
+                                    {/if}
                                     {(b as any).SpotLabel
                                         ? `(${(b as any).SpotLabel})`
                                         : ""}
@@ -273,6 +211,32 @@
                         {:else}
                             <li class="text-xs text-slate-400">
                                 No bookings in selected window
+                            </li>
+                        {/each}
+                    </ul>
+                </div>
+
+                <div>
+                    <h3
+                        class="text-xs font-semibold text-slate-500 uppercase tracking-wide mb-1"
+                    >
+                        Chosen spots state
+                    </h3>
+                    <ul class="space-y-1.5 max-h-28 overflow-auto">
+                        {#each chosenSpotStates as s}
+                            <li
+                                class="text-xs rounded border border-slate-200 px-2 py-1.5 flex items-center justify-between"
+                            >
+                                <span class="font-mono text-slate-700"
+                                    >{s.label}</span
+                                >
+                                <span class="text-slate-500">
+                                    booked in window: {s.count}
+                                </span>
+                            </li>
+                        {:else}
+                            <li class="text-xs text-slate-400">
+                                No chosen spot labels in selected window
                             </li>
                         {/each}
                     </ul>
@@ -301,7 +265,7 @@
                     type="text"
                     name="q"
                     bind:value={q}
-                    placeholder="A-42 or vehicle ID…"
+                    placeholder="A-42, plate, or vehicle ID…"
                     class="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-cyan-500"
                 />
             </div>
@@ -338,7 +302,7 @@
                     bind:value={siteId}
                     class="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-cyan-500"
                 >
-                    <option value="">All sites</option>
+                    <option value="">Choose site</option>
                     {#each data.sites as site}
                         <option value={site.ID}>{site.Name}</option>
                     {/each}
@@ -393,107 +357,145 @@
         </div>
     </form>
 
-    <!-- Table -->
-    <div class="bg-white rounded-xl border shadow-sm overflow-hidden">
-        <div class="overflow-x-auto">
-            <table class="w-full text-sm">
-                <thead>
-                    <tr
-                        class="border-b bg-slate-50 text-left text-xs font-semibold text-slate-500 uppercase tracking-wide"
-                    >
-                        <th class="px-4 py-3">ID</th>
-                        <th class="px-4 py-3">Vehicle ID</th>
-                        <th class="px-4 py-3">Site</th>
-                        <th class="px-4 py-3">Spot</th>
-                        <th class="px-4 py-3">Start</th>
-                        <th class="px-4 py-3">End</th>
-                        <th class="px-4 py-3">Duration</th>
-                        <th class="px-4 py-3">Status</th>
-                        <th class="px-4 py-3">Actions</th>
-                    </tr>
-                </thead>
-                <tbody class="divide-y divide-slate-100">
-                    {#each data.bookings as b}
-                        <tr class="hover:bg-slate-50 transition-colors">
-                            <td
-                                class="px-4 py-3 font-mono text-xs text-slate-500"
-                                title={(b as any).ID}>{short((b as any).ID)}</td
-                            >
-                            <td
-                                class="px-4 py-3 font-mono text-xs text-slate-500"
-                                title={(b as any).VehicleID}
-                                >{short((b as any).VehicleID)}</td
-                            >
-                            <td class="px-4 py-3 text-slate-700"
-                                >{siteName(data.sites, (b as any).SiteID)}</td
-                            >
-                            <td class="px-4 py-3 font-medium"
-                                >{(b as any).SpotLabel || "—"}</td
-                            >
-                            <td
-                                class="px-4 py-3 text-slate-600 whitespace-nowrap"
-                                >{fmtDate((b as any).StartAt)}</td
-                            >
-                            <td
-                                class="px-4 py-3 text-slate-600 whitespace-nowrap"
-                                >{fmtDate((b as any).EndAt)}</td
-                            >
-                            <td class="px-4 py-3 text-slate-500"
-                                >{duration(
-                                    (b as any).StartAt,
-                                    (b as any).EndAt,
-                                )}</td
-                            >
-                            <td class="px-4 py-3">
-                                <span
-                                    class="inline-flex px-2 py-0.5 rounded-full text-xs font-medium {statusBadge(
-                                        (b as any).Status,
-                                    )}"
+    {#if siteId}
+        <!-- Table -->
+        <div class="bg-white rounded-xl border shadow-sm overflow-hidden">
+            <div class="overflow-x-auto">
+                <table class="w-full text-sm">
+                    <thead>
+                        <tr
+                            class="border-b bg-slate-50 text-left text-xs font-semibold text-slate-500 uppercase tracking-wide"
+                        >
+                            <th class="px-4 py-3">ID</th>
+                            <th class="px-4 py-3">Vehicle</th>
+                            <th class="px-4 py-3">Site</th>
+                            <th class="px-4 py-3">Spot</th>
+                            <th class="px-4 py-3">Start</th>
+                            <th class="px-4 py-3">End</th>
+                            <th class="px-4 py-3">Duration</th>
+                            <th class="px-4 py-3">Status</th>
+                            <th class="px-4 py-3">Actions</th>
+                        </tr>
+                    </thead>
+                    <tbody class="divide-y divide-slate-100">
+                        {#each data.bookings as b}
+                            <tr class="hover:bg-slate-50 transition-colors">
+                                <td
+                                    class="px-4 py-3 font-mono text-xs text-slate-500"
+                                    title={(b as any).ID}
+                                    >{short((b as any).ID)}</td
                                 >
-                                    {(b as any).Status}
-                                </span>
-                            </td>
-                            <td class="px-4 py-3">
-                                {#if (b as any).Status === "confirmed"}
-                                    <form method="POST" action="?/cancel">
-                                        <input
-                                            type="hidden"
-                                            name="id"
-                                            value={(b as any).ID}
-                                        />
-                                        <button
-                                            type="submit"
-                                            class="text-xs rounded-lg border border-red-300 text-red-600 px-2.5 py-1 hover:bg-red-50 transition-colors"
+                                <td
+                                    class="px-4 py-3 font-mono text-xs text-slate-500"
+                                    title={vehicleDisplay(
+                                        data.role ?? "",
+                                        (b as any).VehicleID,
+                                        (b as any).LicensePlate,
+                                    ).title}
+                                >
+                                    <div>
+                                        {vehicleDisplay(
+                                            data.role ?? "",
+                                            (b as any).VehicleID,
+                                            (b as any).LicensePlate,
+                                        ).primary}
+                                    </div>
+                                    {#if vehicleDisplay(data.role ?? "", (b as any).VehicleID, (b as any).LicensePlate).secondary}
+                                        <div
+                                            class="text-[11px] text-slate-600 font-semibold"
                                         >
-                                            Cancel
-                                        </button>
-                                    </form>
-                                {:else}
-                                    <span class="text-slate-300 text-xs">—</span
+                                            {vehicleDisplay(
+                                                data.role ?? "",
+                                                (b as any).VehicleID,
+                                                (b as any).LicensePlate,
+                                            ).secondary}
+                                        </div>
+                                    {/if}
+                                </td>
+                                <td class="px-4 py-3 text-slate-700"
+                                    >{siteName(
+                                        data.sites,
+                                        (b as any).SiteID,
+                                    )}</td
+                                >
+                                <td class="px-4 py-3 font-medium"
+                                    >{(b as any).SpotLabel || "—"}</td
+                                >
+                                <td
+                                    class="px-4 py-3 text-slate-600 whitespace-nowrap"
+                                    >{fmtDate((b as any).StartAt)}</td
+                                >
+                                <td
+                                    class="px-4 py-3 text-slate-600 whitespace-nowrap"
+                                    >{fmtDate((b as any).EndAt)}</td
+                                >
+                                <td class="px-4 py-3 text-slate-500"
+                                    >{duration(
+                                        (b as any).StartAt,
+                                        (b as any).EndAt,
+                                    )}</td
+                                >
+                                <td class="px-4 py-3">
+                                    <span
+                                        class="inline-flex px-2 py-0.5 rounded-full text-xs font-medium {statusBadge(
+                                            (b as any).Status,
+                                        )}"
                                     >
-                                {/if}
-                            </td>
-                        </tr>
-                    {:else}
-                        <tr>
-                            <td
-                                colspan="9"
-                                class="px-4 py-12 text-center text-slate-400"
-                            >
-                                <i
-                                    class="ri-calendar-check-line text-2xl block mb-2"
-                                ></i>
-                                No bookings match the current filters
-                            </td>
-                        </tr>
-                    {/each}
-                </tbody>
-            </table>
-        </div>
-        {#if data.bookings.length === 50}
-            <div class="px-4 py-3 border-t bg-slate-50 text-xs text-slate-500">
-                Showing first 50 results. Refine filters to narrow results.
+                                        {(b as any).Status}
+                                    </span>
+                                </td>
+                                <td class="px-4 py-3">
+                                    {#if (b as any).Status === "confirmed"}
+                                        <form method="POST" action="?/cancel">
+                                            <input
+                                                type="hidden"
+                                                name="id"
+                                                value={(b as any).ID}
+                                            />
+                                            <button
+                                                type="submit"
+                                                class="text-xs rounded-lg border border-red-300 text-red-600 px-2.5 py-1 hover:bg-red-50 transition-colors"
+                                            >
+                                                Cancel
+                                            </button>
+                                        </form>
+                                    {:else}
+                                        <span class="text-slate-300 text-xs"
+                                            >—</span
+                                        >
+                                    {/if}
+                                </td>
+                            </tr>
+                        {:else}
+                            <tr>
+                                <td
+                                    colspan="9"
+                                    class="px-4 py-12 text-center text-slate-400"
+                                >
+                                    <i
+                                        class="ri-calendar-check-line text-2xl block mb-2"
+                                    ></i>
+                                    No bookings match the current filters
+                                </td>
+                            </tr>
+                        {/each}
+                    </tbody>
+                </table>
             </div>
-        {/if}
-    </div>
+            {#if data.bookings.length === 50}
+                <div
+                    class="px-4 py-3 border-t bg-slate-50 text-xs text-slate-500"
+                >
+                    Showing first 50 results. Refine filters to narrow results.
+                </div>
+            {/if}
+        </div>
+    {:else}
+        <div
+            class="bg-white rounded-xl border shadow-sm p-12 text-center text-slate-400"
+        >
+            <i class="ri-map-pin-line text-3xl block mb-3"></i>
+            Choose a site to view bookings
+        </div>
+    {/if}
 </div>

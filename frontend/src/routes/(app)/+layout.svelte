@@ -3,22 +3,67 @@
 
     let { data, children } = $props();
 
-    const nav = [
-        { href: "/dashboard", label: "Dashboard", icon: "ri-dashboard-line" },
-        { href: "/sessions", label: "Sessions", icon: "ri-car-line" },
-        {
-            href: "/bookings",
-            label: "Bookings",
-            icon: "ri-calendar-check-line",
-        },
-        {
+    const role = $derived((data as any).role ?? "");
+    const nav = $derived.by(() => {
+        const items: { href: string; label: string; icon: string }[] = [];
+
+        if (role === "admin") {
+            items.push({
+                href: "/dashboard",
+                label: "Dashboard",
+                icon: "ri-dashboard-line",
+            });
+        }
+
+        if (role !== "visitor") {
+            items.push({
+                href: "/sessions",
+                label: "Sessions",
+                icon: "ri-car-line",
+            });
+            items.push({
+                href: "/bookings",
+                label: "Bookings",
+                icon: "ri-calendar-check-line",
+            });
+        }
+
+        if (
+            role === "admin" ||
+            role === "site_manager" ||
+            role === "operator"
+        ) {
+            items.push({
+                href: "/sites",
+                label: "Sites & Gates",
+                icon: "ri-map-pin-line",
+            });
+        }
+
+        if (role === "user") {
+            items.push({
+                href: "/mysites",
+                label: "My Sites",
+                icon: "ri-map-pin-line",
+            });
+        }
+
+        items.push({
             href: "/invitations",
             label: "Invitations",
             icon: "ri-mail-send-line",
-        },
-        { href: "/sites", label: "Sites & Gates", icon: "ri-map-pin-line" },
-        { href: "/audit", label: "Audit Log", icon: "ri-history-line" },
-    ];
+        });
+
+        if (role === "admin") {
+            items.push({
+                href: "/audit",
+                label: "Audit Log",
+                icon: "ri-history-line",
+            });
+        }
+
+        return items;
+    });
 
     let menuOpen = $state(false);
 

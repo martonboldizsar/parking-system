@@ -80,10 +80,24 @@ Then open:
 - API: http://localhost:8080
 - Health: http://localhost:8080/health
 
-Default admin login:
+**Test Users** (all use password: `password`):
 
-- Email: admin@example.com
-- Password: password
+| Email | Role | Permissions |
+|---|---|---|
+| `admin@example.com` | Admin | Full access to all sites |
+| `manager1@example.com` | SiteManager | Manages Downtown Parking |
+| `manager2@example.com` | SiteManager | Manages Airport Parking |
+| `manager3@example.com` | SiteManager | Manages Downtown + Harbor |
+| `manager4@example.com` | SiteManager | No assigned sites (empty-state checks) |
+| `operator1@example.com` | Operator | Authorized for Downtown only |
+| `operator2@example.com` | Operator | Authorized for Airport + Harbor |
+| `operator3@example.com` | Operator | No authorized sites (empty-state checks) |
+| `user1@example.com` | User | Authorized for Downtown |
+| `user2@example.com` | User | Authorized for Airport |
+| `user3@example.com` | User | Authorized for Downtown + Airport + Harbor |
+| `user4@example.com` | User | No authorized sites (empty-state checks) |
+| `visitor@example.com` | Visitor | Accept invitations, park during booking window |
+| `visitor2@example.com` | Visitor | Invitation edge cases (expired/revoked) |
 
 ## Frontend Admin Console
 
@@ -93,11 +107,65 @@ The frontend is a multi-page app with server-side actions and auth-protected rou
 |---|---|
 | `/login` | Authenticate admin/operator |
 | `/dashboard` | KPIs + recent sessions/invitations/audit |
-| `/sessions` | Session table, filters, manual end-session action |
-| `/bookings` | Booking table, search + filters, cancel action |
-| `/invitations` | Invitation table, search + filters, create + revoke |
-| `/sites` | Site and gate management, unlock gate, LPR simulation |
+| `/sessions` | Session table, filters, manual end-session action (site must be selected first) |
+| `/bookings` | Booking table, slot-status inspector, search + filters, cancel action (site must be selected first) |
+| `/invitations` | Invitation table, search + filters, create + revoke (site must be selected first) |
+| `/sites` | Site and gate management, unlock gate, LPR simulation (admins/operators only) |
 | `/audit` | Audit log with filter/search and payload inspection |
+
+## User Roles & Authorization
+
+The system supports 5 role types with distinct permissions:
+
+### Admin
+- Full access to all sites, gates, bookings, and invitations
+- Can create and manage other users
+- Can grant site manager roles to users
+- Can view all audit events
+- **Login**: `admin@example.com / password`
+
+### Site Manager
+- Chief of assigned site(s) only
+- Can view and manage their assigned sites' capacity and gates
+- Can create bookings for their sites
+- Can manage site-level authorizations
+- Can view sessions and bookings for their sites
+- Cannot access `/audit`
+- Cannot use LPR simulation UI field
+- **Login**: `manager1@example.com / password`, `manager2@example.com / password`, `manager3@example.com / password`, `manager4@example.com / password`
+
+### Operator
+- Gatekeeper role
+- Can unlock gates
+- Can end active parking sessions
+- Can inspect slot status (`free / all`, chosen spots state) on bookings page
+- Can view authorized sessions/sites only
+- Cannot create bookings
+- Cannot create invitations
+- Cannot manage sites or users
+- **Login**: `operator1@example.com / password`, `operator2@example.com / password`, `operator3@example.com / password`
+
+### User
+- Basic user with personal vehicle
+- Can book parking at authorized sites only
+- Can view own bookings and active sessions
+- Can invite visitors to their bookings
+- Cannot access other users' data or sites they're not authorized for
+- **Login**: `user1@example.com / password`, `user2@example.com / password`, `user3@example.com / password`, `user4@example.com / password`
+
+### Visitor
+- Accept invitations only
+- Can only park during the booking window they were invited for
+- Cannot create bookings or access sites independently
+- Read-only access to their invitation and booking details
+- **Login**: `visitor@example.com / password`, `visitor2@example.com / password`
+
+### Data Visibility Rules
+
+- Non-admin roles see license plates as primary vehicle identity.
+- Admin sees both vehicle ID and license plate in relevant rows.
+- Site-scoped pages (`/bookings`, `/sessions`, `/invitations`) do not load table data until a site dropdown option is selected.
+- Slot metrics inspector stays empty until a metrics site is selected.
 
 ### Filters And Search
 
@@ -150,11 +218,85 @@ make rebuild-api        # rebuild API service image
 make rebuild-frontend   # rebuild frontend service image
 
 make ps                 # container status
-make seed               # insert default admin user (idempotent by email)
+make seed               # create test users and sites for all 5 roles
 
 make go-build           # go build ./...
 make go-vet             # go vet ./...
 ```
+
+### API Integration Tests
+
+Run API integration tests with:
+
+```bash
+go test ./internal/api -run Test -v
+```
+
+Current integration coverage includes:
+
+- site authorization grant/list flow and slot-metrics access checks
+- role-based forbidden checks for audit, capacity update, and site authorization management
+- gate creation role boundaries and site-manager site-assignment enforcement
+- booking/session response and filter behavior for user owner scoping
+- invitation list filter behavior for user owned-by-actor and visitor email-only scoping
+- dev LPR simulation role checks (`operator` allowed, `user` forbidden)
+
+### Seed Script Details
+
+The `make seed` command creates deterministic fixtures for broad manual QA coverage:
+
+- **14 test users** across all roles (all password: `password`):
+  - admin: `admin@example.com`
+  - site managers: `manager1@example.com`, `manager2@example.com`, `manager3@example.com`, `manager4@example.com`
+  - operators: `operator1@example.com`, `operator2@example.com`, `operator3@example.com`
+  - users: `user1@example.com`, `user2@example.com`, `user3@example.com`, `user4@example.com`
+  - visitors: `visitor@example.com`, `visitor2@example.com`
+- **4 test sites** with different capacities:
+  - Downtown Parking (20 slots)
+  - Airport Parking (50 slots)
+  - Harbor Parking (12 slots)
+  - Empty Lot (0 slots, intentionally sparse)
+- **Role-to-site combinations** for manual permission testing:
+  - Single-site and multi-site manager assignments
+  - Single-site and multi-site user/operator authorizations
+  - Explicitly unassigned manager/operator/user accounts
+  - Visitor accounts with no site authorizations
+- **State coverage for frontend pages**:
+  - Gates in `online`, `offline`, and `unknown` status
+  - Invitations in `pending`, `accepted`, `expired`, and `revoked`
+  - Invitation time windows that are active, future, and expired
+  - Bookings in `confirmed`, `cancelled`, `completed`, and `no_show`
+  - Booking edge cases (invitation-linked booking, empty spot label)
+  - Sessions in `active` and `completed` with `booking`, `manual`, and `lpr` sources
+  - Audit events across multiple entities and event types
+- **Rerunnable seed cleanup**: removes previous seed-only test artifacts and recreates fresh deterministic fixtures
+
+### Frontend Manual Test Matrix
+
+Use these accounts (password: `password`) to quickly validate redirects and role restrictions in the UI.
+
+| Login | Role | Expected landing behavior | Key pages to test | Should be blocked from |
+|---|---|---|---|---|
+| `admin@example.com` | admin | Stays on `/dashboard` | Dashboard, Sites (create/update capacity), Audit, Bookings, Sessions, Invitations | None (full access) |
+| `manager1@example.com` | site_manager | Redirected from `/dashboard` to `/sites` | Sites/Gates for assigned site, Bookings, Invitations | Audit, admin user creation, managing unassigned sites |
+| `manager2@example.com` | site_manager | Redirected from `/dashboard` to `/sites` | Sites/Gates for assigned site, Bookings, Invitations | Audit, admin-only actions |
+| `manager3@example.com` | site_manager | Redirected from `/dashboard` to `/sites` | Multi-site manager behavior (Downtown + Harbor), Bookings, Invitations | Audit, admin-only actions |
+| `operator1@example.com` | operator | Redirected from `/dashboard` to `/sessions` | Sessions, gate unlock on authorized site, Bookings slot-status inspector | Create booking, create invitation, admin/site-manager actions |
+| `operator2@example.com` | operator | Redirected from `/dashboard` to `/sessions` | Sessions + unlock across authorized sites, Bookings slot-status inspector | Create booking, create invitation, admin/site-manager actions |
+| `user1@example.com` | user | Redirected from `/dashboard` to `/bookings` | Own bookings list, invitations (inviter + visitor email visibility), sessions by owned vehicles | Audit, site/gate management, unauthorized sites |
+| `user2@example.com` | user | Redirected from `/dashboard` to `/bookings` | Own bookings/sessions + site-scoped data | Audit, site/gate management, unauthorized sites |
+| `user3@example.com` | user | Redirected from `/dashboard` to `/bookings` | Multi-site authorized user behavior across bookings/sessions/invitations | Audit, site/gate management |
+| `visitor@example.com` | visitor | Redirected to `/invitations` | Invitations acceptance/visibility flow | Bookings create, invitations create/revoke, sessions/bookings management |
+| `visitor2@example.com` | visitor | Redirected to `/invitations` | Invitation statuses (expired/revoked visibility) | All management actions |
+
+Quick checks after `make seed`:
+
+1. Verify role-based redirects by visiting `/dashboard` after login with each role.
+2. Verify operator cannot create bookings/invitations but can inspect Slot Status and unlock gates.
+3. Verify user accounts only see their own bookings/sessions and invitation ownership scope.
+4. Verify invitation status filters show pending/accepted/expired/revoked seed records.
+5. Verify booking/session status filters show confirmed/cancelled/completed/no_show and active/completed.
+6. Verify empty-state accounts (`manager4`, `operator3`, `user4`) load blank dropdown-driven pages without data leaks.
 
 ## API Usage Guide
 
@@ -207,6 +349,12 @@ All responses are JSON. Error shape:
 { "error": "message" }
 ```
 
+**Authorization Model:** All endpoints except public ones require a valid JWT token (sent as `Authorization: Bearer {token}`). Role-based access control is enforced:
+- Admin endpoints return 403 Forbidden if actor lacks Admin role
+- Operator endpoints (gates/unlock) require Operator or Admin role
+- Site-specific endpoints filter data by actor's role and authorization level
+- Visitor role is restricted from booking/gate operations
+
 ### Public
 
 - `GET /health`
@@ -252,11 +400,48 @@ All responses are JSON. Error shape:
 Use `noop` mode (default). Practical flow:
 
 1. Start stack: `make build`
-2. Seed user: `make seed`
+2. Seed users and sites: `make seed`
 3. Create site + gate
 4. Simulate entry via `/api/v1/dev/simulate/lpr`
 5. Simulate exit for same plate and gate
 6. Inspect sessions and audit in `/sessions` and `/audit`
+
+### Role-Specific Testing
+
+**Admin Testing:**
+- Login as `admin@example.com`
+- Create new sites, gates, users
+- Access all booking/session/audit data
+- Manage capacity and site authorizations
+
+**Site Manager Testing:**
+- Login as `manager1@example.com` (manages Downtown Parking)
+- Verify you only see Downtown Parking in sites list
+- Create bookings only for Downtown Parking
+- Attempt to access Airport Parking—should be forbidden
+
+**Operator Testing:**
+- Login as `operator1@example.com` or `operator2@example.com`
+- Unlock gates via UI or API
+- End active sessions
+- Inspect slot status (free/all + chosen spots state) on Bookings page
+- Cannot create bookings or invitations
+
+**User Testing:**
+- Login as `user1@example.com`
+- Can book at Downtown Parking (pre-authorized)
+- Cannot access Airport Parking
+- Can invite visitors to own bookings
+
+**Unassigned Empty-State Testing:**
+- Login as `manager4@example.com`, `operator3@example.com`, and `user4@example.com`
+- Verify site dropdowns start empty and no table content loads before selecting a site
+- Verify these accounts cannot access unauthorized site-scoped data
+
+**Visitor Testing:**
+- Accept an invitation token (ask user1 to generate)
+- Parking is allowed only during booking window
+- Cannot create new bookings or access sites independently
 
 Postman collection:
 
@@ -278,6 +463,20 @@ Postman collection:
 - Check API logs: `make logs-api`
 - Ensure seeded user exists: `make seed`
 
+### Authorization Forbidden (403) Error
+
+- Verify your user role has permission for the operation
+- Site managers can only access their assigned sites
+- Visitors cannot create bookings or access sites independently
+- Operators cannot create bookings—only unlock gates and end sessions
+- Check user's role: login as admin and inspect user data
+
+### Cannot access expected site or booking
+
+- Site managers: confirm you're assigned to the site (check assignment during seed)
+- Users: confirm you have site authorization granted by admin or site manager
+- Check role in Audit log to verify permissions were evaluated correctly
+
 ### LPR simulation accepted but no session created
 
 - Ensure `unifi_door_id` exactly matches an existing gate row
@@ -298,7 +497,9 @@ Postman collection:
 
 ```text
 .
-├── cmd/parking/              # app entrypoint
+├── cmd/parking/
+│   ├── main.go               # app entrypoint
+│   └── seed/                 # test data seeding script
 ├── internal/
 │   ├── api/                  # HTTP routes and handlers
 │   ├── config/               # env config loading

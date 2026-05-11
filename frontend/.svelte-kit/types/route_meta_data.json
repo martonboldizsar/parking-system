@@ -27,12 +27,20 @@
 	"/logout": [
 		"src/routes/logout/+server.ts"
 	],
+	"/(app)/mysites": [
+		"src/routes/(app)/mysites/+page.server.ts",
+		"src/routes/(app)/+layout.server.ts"
+	],
 	"/(app)/sessions": [
 		"src/routes/(app)/sessions/+page.server.ts",
 		"src/routes/(app)/+layout.server.ts"
 	],
 	"/(app)/sites": [
 		"src/routes/(app)/sites/+page.server.ts",
+		"src/routes/(app)/+layout.server.ts"
+	],
+	"/(app)/visitor": [
+		"src/routes/(app)/visitor/+page.server.ts",
 		"src/routes/(app)/+layout.server.ts"
 	]
 }

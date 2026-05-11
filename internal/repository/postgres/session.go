@@ -30,25 +30,31 @@ func (r *SessionRepo) Create(ctx context.Context, s *domain.ParkingSession) erro
 
 func (r *SessionRepo) GetByID(ctx context.Context, id uuid.UUID) (*domain.ParkingSession, error) {
 	row := r.db.QueryRow(ctx, `
-		SELECT id, site_id, entry_gate_id, exit_gate_id, vehicle_id, booking_id, invitation_id,
-		       entry_at, exit_at, status, source, idempotency_key, created_at
-		FROM parking_sessions WHERE id = $1`, id)
+		SELECT s.id, s.site_id, s.entry_gate_id, s.exit_gate_id, s.vehicle_id, v.license_plate, s.booking_id, s.invitation_id,
+		       s.entry_at, s.exit_at, s.status, s.source, s.idempotency_key, s.created_at
+		FROM parking_sessions s
+		JOIN vehicles v ON v.id = s.vehicle_id
+		WHERE s.id = $1`, id)
 	return scanSession(row)
 }
 
 func (r *SessionRepo) GetByIdempotencyKey(ctx context.Context, key string) (*domain.ParkingSession, error) {
 	row := r.db.QueryRow(ctx, `
-		SELECT id, site_id, entry_gate_id, exit_gate_id, vehicle_id, booking_id, invitation_id,
-		       entry_at, exit_at, status, source, idempotency_key, created_at
-		FROM parking_sessions WHERE idempotency_key = $1`, key)
+		SELECT s.id, s.site_id, s.entry_gate_id, s.exit_gate_id, s.vehicle_id, v.license_plate, s.booking_id, s.invitation_id,
+		       s.entry_at, s.exit_at, s.status, s.source, s.idempotency_key, s.created_at
+		FROM parking_sessions s
+		JOIN vehicles v ON v.id = s.vehicle_id
+		WHERE s.idempotency_key = $1`, key)
 	return scanSession(row)
 }
 
 func (r *SessionRepo) GetActiveByVehicle(ctx context.Context, vehicleID uuid.UUID) (*domain.ParkingSession, error) {
 	row := r.db.QueryRow(ctx, `
-		SELECT id, site_id, entry_gate_id, exit_gate_id, vehicle_id, booking_id, invitation_id,
-		       entry_at, exit_at, status, source, idempotency_key, created_at
-		FROM parking_sessions WHERE vehicle_id = $1 AND status = 'active'`, vehicleID)
+		SELECT s.id, s.site_id, s.entry_gate_id, s.exit_gate_id, s.vehicle_id, v.license_plate, s.booking_id, s.invitation_id,
+		       s.entry_at, s.exit_at, s.status, s.source, s.idempotency_key, s.created_at
+		FROM parking_sessions s
+		JOIN vehicles v ON v.id = s.vehicle_id
+		WHERE s.vehicle_id = $1 AND s.status = 'active'`, vehicleID)
 	s, err := scanSession(row)
 	if errors.Is(err, domain.ErrNotFound) {
 		return nil, nil
@@ -67,39 +73,46 @@ func (r *SessionRepo) Update(ctx context.Context, s *domain.ParkingSession) erro
 }
 
 func (r *SessionRepo) List(ctx context.Context, f repository.SessionFilter) ([]*domain.ParkingSession, error) {
-	q := `SELECT id, site_id, entry_gate_id, exit_gate_id, vehicle_id, booking_id, invitation_id,
-		         entry_at, exit_at, status, source, idempotency_key, created_at
-		  FROM parking_sessions WHERE 1=1`
+	q := `SELECT s.id, s.site_id, s.entry_gate_id, s.exit_gate_id, s.vehicle_id, v.license_plate, s.booking_id, s.invitation_id,
+		         s.entry_at, s.exit_at, s.status, s.source, s.idempotency_key, s.created_at
+		  FROM parking_sessions s
+		  JOIN vehicles v ON v.id = s.vehicle_id
+		  WHERE 1=1`
 	args := []any{}
 	n := 1
 
 	if f.SiteID != nil {
-		q += " AND site_id = $" + itoa(n)
+		q += " AND s.site_id = $" + itoa(n)
 		args = append(args, *f.SiteID)
 		n++
 	}
 	if f.VehicleID != nil {
-		q += " AND vehicle_id = $" + itoa(n)
+		q += " AND s.vehicle_id = $" + itoa(n)
 		args = append(args, *f.VehicleID)
 		n++
 	}
+	if f.OwnerID != nil {
+		q += " AND s.vehicle_id IN (SELECT id FROM vehicles WHERE owner_id = $" + itoa(n) + ")"
+		args = append(args, *f.OwnerID)
+		n++
+	}
 	if f.Status != nil {
-		q += " AND status = $" + itoa(n)
+		q += " AND s.status = $" + itoa(n)
 		args = append(args, string(*f.Status))
 		n++
 	}
 	if f.From != nil {
-		q += " AND entry_at >= $" + itoa(n)
+		q += " AND s.entry_at >= $" + itoa(n)
 		args = append(args, *f.From)
 		n++
 	}
 	if f.Until != nil {
-		q += " AND entry_at <= $" + itoa(n)
+		q += " AND s.entry_at <= $" + itoa(n)
 		args = append(args, *f.Until)
 		n++
 	}
 
-	q += " ORDER BY entry_at DESC"
+	q += " ORDER BY s.entry_at DESC"
 
 	limit := f.Limit
 	if limit <= 0 || limit > 500 {
@@ -118,11 +131,12 @@ func (r *SessionRepo) List(ctx context.Context, f repository.SessionFilter) ([]*
 
 func (r *SessionRepo) ListStaleSessions(ctx context.Context, olderThan time.Time) ([]*domain.ParkingSession, error) {
 	rows, err := r.db.Query(ctx, `
-		SELECT id, site_id, entry_gate_id, exit_gate_id, vehicle_id, booking_id, invitation_id,
-		       entry_at, exit_at, status, source, idempotency_key, created_at
-		FROM parking_sessions
-		WHERE status = 'active' AND entry_at < $1
-		ORDER BY entry_at ASC`, olderThan)
+		SELECT s.id, s.site_id, s.entry_gate_id, s.exit_gate_id, s.vehicle_id, v.license_plate, s.booking_id, s.invitation_id,
+		       s.entry_at, s.exit_at, s.status, s.source, s.idempotency_key, s.created_at
+		FROM parking_sessions s
+		JOIN vehicles v ON v.id = s.vehicle_id
+		WHERE s.status = 'active' AND s.entry_at < $1
+		ORDER BY s.entry_at ASC`, olderThan)
 	if err != nil {
 		return nil, err
 	}
@@ -191,7 +205,7 @@ func scanSession(row pgx.Row) (*domain.ParkingSession, error) {
 	var s domain.ParkingSession
 	var status, source string
 	err := row.Scan(
-		&s.ID, &s.SiteID, &s.EntryGateID, &s.ExitGateID, &s.VehicleID,
+		&s.ID, &s.SiteID, &s.EntryGateID, &s.ExitGateID, &s.VehicleID, &s.LicensePlate,
 		&s.BookingID, &s.InvitationID,
 		&s.EntryAt, &s.ExitAt, &status, &source, &s.IdempotencyKey, &s.CreatedAt,
 	)
@@ -207,12 +221,12 @@ func scanSession(row pgx.Row) (*domain.ParkingSession, error) {
 }
 
 func collectSessions(rows pgx.Rows) ([]*domain.ParkingSession, error) {
-	var out []*domain.ParkingSession
+	out := make([]*domain.ParkingSession, 0)
 	for rows.Next() {
 		var s domain.ParkingSession
 		var status, source string
 		if err := rows.Scan(
-			&s.ID, &s.SiteID, &s.EntryGateID, &s.ExitGateID, &s.VehicleID,
+			&s.ID, &s.SiteID, &s.EntryGateID, &s.ExitGateID, &s.VehicleID, &s.LicensePlate,
 			&s.BookingID, &s.InvitationID,
 			&s.EntryAt, &s.ExitAt, &status, &source, &s.IdempotencyKey, &s.CreatedAt,
 		); err != nil {

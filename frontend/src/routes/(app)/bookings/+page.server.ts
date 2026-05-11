@@ -1,29 +1,22 @@
-import { fail } from '@sveltejs/kit';
+import { fail, redirect } from '@sveltejs/kit';
 import type { Actions, PageServerLoad } from './$types';
 import { authApi, AUTH_COOKIE } from '$lib/api';
+import { roleFromJWT } from '$lib/roles';
 
 export const load: PageServerLoad = async ({ parent, url }) => {
-    const { token, sites } = await parent();
+    const { token, sites, role } = await parent();
+    if (role === 'visitor') {
+        throw redirect(302, '/invitations');
+    }
 
     const filterStatus = url.searchParams.get('status') ?? '';
     const filterSite = url.searchParams.get('site_id') ?? '';
+    const metricsSite = url.searchParams.get('metrics_site_id') ?? '';
     const filterFrom = url.searchParams.get('from') ?? '';
     const filterTo = url.searchParams.get('to') ?? '';
     const filterSearch = url.searchParams.get('q') ?? '';
 
-    const res = await authApi(token, '/api/v1/bookings');
-    let bookings: Record<string, unknown>[] = res.ok ? await res.json() : [];
-
-    if (filterStatus) bookings = bookings.filter((b: any) => b.Status === filterStatus);
-    if (filterSite) bookings = bookings.filter((b: any) => b.SiteID === filterSite);
-    if (filterSearch) bookings = bookings.filter((b: any) =>
-        String(b.SpotLabel ?? '').toLowerCase().includes(filterSearch.toLowerCase()) ||
-        String(b.VehicleID ?? '').toLowerCase().includes(filterSearch.toLowerCase())
-    );
-    if (filterFrom) bookings = bookings.filter((b: any) => new Date(b.StartAt as string) >= new Date(filterFrom));
-    if (filterTo) bookings = bookings.filter((b: any) => new Date(b.StartAt as string) <= new Date(filterTo + 'T23:59:59'));
-
-    const selectedSiteId = filterSite || sites[0]?.ID || '';
+    const selectedSiteId = metricsSite || filterSite || '';
     const now = new Date();
     const fromISO = filterFrom
         ? new Date(`${filterFrom}T00:00:00`).toISOString()
@@ -31,6 +24,22 @@ export const load: PageServerLoad = async ({ parent, url }) => {
     const untilISO = filterTo
         ? new Date(`${filterTo}T23:59:59`).toISOString()
         : new Date(now.getTime() + 24 * 60 * 60 * 1000).toISOString();
+
+    let bookings: Record<string, unknown>[] = [];
+    if (filterSite) {
+        const res = await authApi(token, '/api/v1/bookings');
+        bookings = res.ok ? await res.json() : [];
+
+        if (filterStatus) bookings = bookings.filter((b: any) => b.Status === filterStatus);
+        if (filterSite) bookings = bookings.filter((b: any) => b.SiteID === filterSite);
+        if (filterSearch) bookings = bookings.filter((b: any) =>
+            String(b.SpotLabel ?? '').toLowerCase().includes(filterSearch.toLowerCase()) ||
+            String(b.VehicleID ?? '').toLowerCase().includes(filterSearch.toLowerCase()) ||
+            String(b.LicensePlate ?? '').toLowerCase().includes(filterSearch.toLowerCase())
+        );
+        if (filterFrom) bookings = bookings.filter((b: any) => new Date(b.StartAt as string) >= new Date(filterFrom));
+        if (filterTo) bookings = bookings.filter((b: any) => new Date(b.StartAt as string) <= new Date(filterTo + 'T23:59:59'));
+    }
 
     let slotMetrics: Record<string, unknown> | null = null;
     if (selectedSiteId) {
@@ -42,10 +51,18 @@ export const load: PageServerLoad = async ({ parent, url }) => {
     }
 
     return {
+        role,
         bookings,
         slotMetrics,
         selectedSiteId,
-        filters: { status: filterStatus, site_id: filterSite, from: filterFrom, to: filterTo, q: filterSearch }
+        filters: {
+            status: filterStatus,
+            site_id: filterSite,
+            metrics_site_id: metricsSite,
+            from: filterFrom,
+            to: filterTo,
+            q: filterSearch
+        }
     };
 };
 
@@ -53,6 +70,7 @@ export const actions: Actions = {
     create: async ({ request, cookies }) => {
         const token = cookies.get(AUTH_COOKIE);
         if (!token) return fail(401, { error: 'Not authenticated' });
+        if (roleFromJWT(token) === 'visitor') return fail(403, { error: 'Visitors cannot create bookings' });
 
         const fd = await request.formData();
         const site_id = String(fd.get('site_id') ?? '');
@@ -85,6 +103,7 @@ export const actions: Actions = {
     cancel: async ({ request, cookies }) => {
         const token = cookies.get(AUTH_COOKIE);
         if (!token) return fail(401, { error: 'Not authenticated' });
+        if (roleFromJWT(token) === 'visitor') return fail(403, { error: 'Visitors cannot cancel bookings' });
 
         const fd = await request.formData();
         const id = String(fd.get('id') ?? '');

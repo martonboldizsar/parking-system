@@ -1,11 +1,17 @@
-import { fail } from '@sveltejs/kit';
+import { fail, redirect } from '@sveltejs/kit';
 import type { Actions, PageServerLoad } from './$types';
 import { authApi, AUTH_COOKIE } from '$lib/api';
 
 export const load: PageServerLoad = async ({ parent, url }) => {
-    const { token, sites } = await parent();
+    const { token, sites, role } = await parent();
+    if (role === 'visitor') {
+        throw redirect(302, '/invitations');
+    }
+    if (role === 'user') {
+        throw redirect(302, '/mysites');
+    }
 
-    const selectedSiteId = url.searchParams.get('site_id') ?? (sites[0]?.ID ?? '');
+    const selectedSiteId = url.searchParams.get('site_id') ?? '';
 
     let gates: Record<string, unknown>[] = [];
     if (selectedSiteId) {
@@ -20,6 +26,8 @@ export const actions: Actions = {
     createSite: async ({ request, cookies }) => {
         const token = cookies.get(AUTH_COOKIE);
         if (!token) return fail(401, { error: 'Not authenticated' });
+        const { roleFromJWT } = await import('$lib/roles');
+        if (roleFromJWT(token) !== 'admin') return fail(403, { error: 'Forbidden' });
 
         const fd = await request.formData();
         const name = String(fd.get('name') ?? '');
@@ -41,6 +49,8 @@ export const actions: Actions = {
     createGate: async ({ request, cookies }) => {
         const token = cookies.get(AUTH_COOKIE);
         if (!token) return fail(401, { error: 'Not authenticated' });
+        const { roleFromJWT } = await import('$lib/roles');
+        if (roleFromJWT(token) !== 'site_manager') return fail(403, { error: 'Forbidden' });
 
         const fd = await request.formData();
         const site_id = String(fd.get('site_id') ?? '');
@@ -65,6 +75,8 @@ export const actions: Actions = {
     updateCapacity: async ({ request, cookies }) => {
         const token = cookies.get(AUTH_COOKIE);
         if (!token) return fail(401, { error: 'Not authenticated' });
+        const { roleFromJWT } = await import('$lib/roles');
+        if (roleFromJWT(token) !== 'admin') return fail(403, { error: 'Forbidden' });
 
         const fd = await request.formData();
         const site_id = String(fd.get('site_id') ?? '');
@@ -105,6 +117,9 @@ export const actions: Actions = {
     unlockGate: async ({ request, cookies }) => {
         const token = cookies.get(AUTH_COOKIE);
         if (!token) return fail(401, { error: 'Not authenticated' });
+        const { roleFromJWT } = await import('$lib/roles');
+        const role = roleFromJWT(token);
+        if (role !== 'admin' && role !== 'operator') return fail(403, { error: 'Forbidden' });
 
         const fd = await request.formData();
         const id = String(fd.get('id') ?? '');

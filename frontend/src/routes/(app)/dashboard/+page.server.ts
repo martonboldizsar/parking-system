@@ -1,8 +1,19 @@
 import type { PageServerLoad } from './$types';
+import { redirect } from '@sveltejs/kit';
 import { authApi } from '$lib/api';
 
+const roleRedirect: Record<string, string> = {
+    site_manager: '/sites',
+    operator: '/sessions',
+    user: '/bookings',
+    visitor: '/invitations',
+};
+
 export const load: PageServerLoad = async ({ parent }) => {
-    const { token } = await parent();
+    const { token, role } = await parent();
+    if (role !== 'admin') {
+        throw redirect(302, roleRedirect[role] ?? '/invitations');
+    }
 
     const [sessionsRes, bookingsRes, invitationsRes, auditRes, healthRes] = await Promise.all([
         authApi(token, '/api/v1/sessions'),

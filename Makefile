@@ -42,11 +42,8 @@ go-build:
 go-vet:
 	go vet ./...
 
-## Seed admin user (requires DB to be running)
+## Seed test users (requires DB to be running)
 seed:
-	docker compose exec db psql -U postgres -d parking \
-		-c "INSERT INTO users (id, email, password_hash, role, created_at, updated_at) \
-		    VALUES (gen_random_uuid(), 'admin@example.com', \
-		           '\$$2a\$$10\$$N9qo8uLOickgx2ZMRZoMyeIjZAgcfl7p92ldGxad68LkdREezYle6', \
-		           'admin', now(), now()) \
-		    ON CONFLICT (email) DO NOTHING;"
+	DATABASE_URL="postgres://parking:parking@localhost:5432/parking?sslmode=disable" \
+	JWT_SECRET="change-me-in-production" \
+	go run ./cmd/parking/seed

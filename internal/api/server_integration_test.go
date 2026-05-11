@@ -14,6 +14,8 @@ import (
 
 	"parking-system/internal/config"
 	"parking-system/internal/domain"
+	"parking-system/internal/event"
+	"parking-system/internal/repository"
 	"parking-system/internal/service"
 
 	"github.com/golang-jwt/jwt/v5"
@@ -21,8 +23,60 @@ import (
 )
 
 type fakeSiteService struct {
-	sites          map[uuid.UUID]*domain.Site
+	sites            map[uuid.UUID]*domain.Site
 	authorizedBySite map[uuid.UUID]map[uuid.UUID]bool
+}
+
+type fakeGateService struct {
+	gates []*domain.Gate
+}
+
+func (f *fakeGateService) CreateGate(ctx context.Context, siteID uuid.UUID, name, unifiDeviceID, unifiDoorID string, direction domain.GateDirection) (*domain.Gate, error) {
+	g := &domain.Gate{
+		ID:            uuid.New(),
+		SiteID:        siteID,
+		Name:          name,
+		UnifiDeviceID: unifiDeviceID,
+		UnifiDoorID:   unifiDoorID,
+		Direction:     direction,
+		Status:        domain.GateStatusUnknown,
+		CreatedAt:     time.Now().UTC(),
+	}
+	f.gates = append(f.gates, g)
+	return g, nil
+}
+
+func (f *fakeGateService) UnlockGate(ctx context.Context, gateID, operatorID uuid.UUID, reason string) (*domain.GateAction, error) {
+	return &domain.GateAction{ID: uuid.New(), GateID: gateID, Status: domain.GateActionSent}, nil
+}
+
+func (f *fakeGateService) GetGate(ctx context.Context, id uuid.UUID) (*domain.Gate, error) {
+	for _, g := range f.gates {
+		if g.ID == id {
+			return g, nil
+		}
+	}
+	return nil, domain.ErrNotFound
+}
+
+func (f *fakeGateService) ListGates(ctx context.Context, siteID uuid.UUID) ([]*domain.Gate, error) {
+	out := make([]*domain.Gate, 0, len(f.gates))
+	for _, g := range f.gates {
+		if g.SiteID == siteID {
+			out = append(out, g)
+		}
+	}
+	return out, nil
+}
+
+func (f *fakeGateService) UpdateGateStatus(ctx context.Context, id uuid.UUID, status domain.GateStatus) error {
+	for _, g := range f.gates {
+		if g.ID == id {
+			g.Status = status
+			return nil
+		}
+	}
+	return domain.ErrNotFound
 }
 
 func newFakeSiteService() *fakeSiteService {
@@ -330,3 +384,522 @@ func TestOperatorCannotGrantAuthorization(t *testing.T) {
 		t.Fatalf("expected 403 for operator grant attempt, got %d body=%s", resp.Code, resp.Body.String())
 	}
 }
+
+type fakeAuditService struct{}
+
+func (f *fakeAuditService) Append(ctx context.Context, e *domain.AuditEvent) error {
+	return nil
+}
+
+func (f *fakeAuditService) List(ctx context.Context, filter repository.AuditFilter) ([]*domain.AuditEvent, error) {
+	return []*domain.AuditEvent{}, nil
+}
+
+func TestUserCannotUpdateSiteCapacity(t *testing.T) {
+	secret := "test-secret"
+	userID := uuid.New()
+	siteID := uuid.New()
+
+	fakeSites := newFakeSiteService()
+	fakeSites.sites[siteID] = &domain.Site{ID: siteID, Name: "HQ", TotalSlots: 5, CreatedAt: time.Now().UTC()}
+
+	router := NewRouter(&config.Config{JWTSecret: secret}, Services{Sites: fakeSites, Audit: &fakeAuditService{}}, slog.Default())
+	userToken := makeJWT(t, secret, userID, domain.RoleUser)
+
+	resp := doJSONRequest(
+		t,
+		router,
+		http.MethodPut,
+		"/api/v1/sites/"+siteID.String()+"/capacity",
+		userToken,
+		map[string]any{"total_slots": 12},
+	)
+	if resp.Code != http.StatusForbidden {
+		t.Fatalf("expected 403 for user capacity update attempt, got %d body=%s", resp.Code, resp.Body.String())
+	}
+}
+
+func TestUserCannotAccessAuditLog(t *testing.T) {
+	secret := "test-secret"
+	userID := uuid.New()
+
+	router := NewRouter(&config.Config{JWTSecret: secret}, Services{Sites: newFakeSiteService(), Audit: &fakeAuditService{}}, slog.Default())
+	userToken := makeJWT(t, secret, userID, domain.RoleUser)
+
+	resp := doJSONRequest(
+		t,
+		router,
+		http.MethodGet,
+		"/api/v1/audit",
+		userToken,
+		nil,
+	)
+	if resp.Code != http.StatusForbidden {
+		t.Fatalf("expected 403 for user audit access, got %d body=%s", resp.Code, resp.Body.String())
+	}
+}
+
+func TestOperatorCannotAccessAuditLog(t *testing.T) {
+	secret := "test-secret"
+	operatorID := uuid.New()
+
+	router := NewRouter(&config.Config{JWTSecret: secret}, Services{Sites: newFakeSiteService(), Audit: &fakeAuditService{}}, slog.Default())
+	opToken := makeJWT(t, secret, operatorID, domain.RoleOperator)
+
+	resp := doJSONRequest(
+		t,
+		router,
+		http.MethodGet,
+		"/api/v1/audit",
+		opToken,
+		nil,
+	)
+	if resp.Code != http.StatusForbidden {
+		t.Fatalf("expected 403 for operator audit access, got %d body=%s", resp.Code, resp.Body.String())
+	}
+}
+
+func TestSiteManagerCannotAccessAuditLog(t *testing.T) {
+	secret := "test-secret"
+	managerID := uuid.New()
+
+	router := NewRouter(&config.Config{JWTSecret: secret}, Services{Sites: newFakeSiteService(), Audit: &fakeAuditService{}}, slog.Default())
+	managerToken := makeJWT(t, secret, managerID, domain.RoleSiteManager)
+
+	resp := doJSONRequest(
+		t,
+		router,
+		http.MethodGet,
+		"/api/v1/audit",
+		managerToken,
+		nil,
+	)
+	if resp.Code != http.StatusForbidden {
+		t.Fatalf("expected 403 for site manager audit access, got %d body=%s", resp.Code, resp.Body.String())
+	}
+}
+
+func TestOnlyAdminCanCreateSite(t *testing.T) {
+	secret := "test-secret"
+	adminID := uuid.New()
+	managerID := uuid.New()
+
+	fakeSites := newFakeSiteService()
+	router := NewRouter(&config.Config{JWTSecret: secret}, Services{Sites: fakeSites}, slog.Default())
+
+	adminToken := makeJWT(t, secret, adminID, domain.RoleAdmin)
+	managerToken := makeJWT(t, secret, managerID, domain.RoleSiteManager)
+
+	forbiddenResp := doJSONRequest(
+		t,
+		router,
+		http.MethodPost,
+		"/api/v1/sites",
+		managerToken,
+		map[string]any{"name": "SM Site", "description": "x", "total_slots": 10},
+	)
+	if forbiddenResp.Code != http.StatusForbidden {
+		t.Fatalf("expected 403 for site manager create site, got %d body=%s", forbiddenResp.Code, forbiddenResp.Body.String())
+	}
+
+	createdResp := doJSONRequest(
+		t,
+		router,
+		http.MethodPost,
+		"/api/v1/sites",
+		adminToken,
+		map[string]any{"name": "Admin Site", "description": "x", "total_slots": 10},
+	)
+	if createdResp.Code != http.StatusCreated {
+		t.Fatalf("expected 201 for admin create site, got %d body=%s", createdResp.Code, createdResp.Body.String())
+	}
+}
+
+func TestOnlySiteManagerCanCreateGate(t *testing.T) {
+	secret := "test-secret"
+	adminID := uuid.New()
+	managerID := uuid.New()
+	userID := uuid.New()
+	siteID := uuid.New()
+
+	fakeSites := newFakeSiteService()
+	fakeSites.sites[siteID] = &domain.Site{ID: siteID, Name: "HQ", TotalSlots: 5, CreatedAt: time.Now().UTC()}
+	fakeSites.authorizedBySite[siteID] = map[uuid.UUID]bool{managerID: true}
+
+	fakeGates := &fakeGateService{}
+	router := NewRouter(&config.Config{JWTSecret: secret}, Services{Sites: fakeSites, Gates: fakeGates}, slog.Default())
+
+	adminToken := makeJWT(t, secret, adminID, domain.RoleAdmin)
+	managerToken := makeJWT(t, secret, managerID, domain.RoleSiteManager)
+	userToken := makeJWT(t, secret, userID, domain.RoleUser)
+
+	adminForbidden := doJSONRequest(
+		t,
+		router,
+		http.MethodPost,
+		"/api/v1/gates",
+		adminToken,
+		map[string]any{"site_id": siteID, "name": "Entry A", "unifi_door_id": "door-1", "direction": "entry"},
+	)
+	if adminForbidden.Code != http.StatusForbidden {
+		t.Fatalf("expected 403 for admin create gate, got %d body=%s", adminForbidden.Code, adminForbidden.Body.String())
+	}
+
+	userForbidden := doJSONRequest(
+		t,
+		router,
+		http.MethodPost,
+		"/api/v1/gates",
+		userToken,
+		map[string]any{"site_id": siteID, "name": "Entry A", "unifi_door_id": "door-1", "direction": "entry"},
+	)
+	if userForbidden.Code != http.StatusForbidden {
+		t.Fatalf("expected 403 for user create gate, got %d body=%s", userForbidden.Code, userForbidden.Body.String())
+	}
+
+	managerCreated := doJSONRequest(
+		t,
+		router,
+		http.MethodPost,
+		"/api/v1/gates",
+		managerToken,
+		map[string]any{"site_id": siteID, "name": "Entry A", "unifi_door_id": "door-1", "direction": "entry"},
+	)
+	if managerCreated.Code != http.StatusCreated {
+		t.Fatalf("expected 201 for site manager create gate, got %d body=%s", managerCreated.Code, managerCreated.Body.String())
+	}
+}
+
+// ── fake session/booking/invitation services for filter-capture tests ──────
+
+type fakeSessionService struct {
+	capturedFilter repository.SessionFilter
+	list           []*domain.ParkingSession
+}
+
+func (f *fakeSessionService) ListSessions(ctx context.Context, filter repository.SessionFilter) ([]*domain.ParkingSession, error) {
+	f.capturedFilter = filter
+	if f.list != nil {
+		return f.list, nil
+	}
+	return []*domain.ParkingSession{}, nil
+}
+func (f *fakeSessionService) StartSession(ctx context.Context, req service.StartSessionRequest) (*domain.ParkingSession, error) {
+	return nil, domain.ErrForbidden
+}
+func (f *fakeSessionService) EndSession(ctx context.Context, sessionID, actorID uuid.UUID) (*domain.ParkingSession, error) {
+	return nil, domain.ErrNotFound
+}
+func (f *fakeSessionService) GetSession(ctx context.Context, id uuid.UUID) (*domain.ParkingSession, error) {
+	return nil, domain.ErrNotFound
+}
+func (f *fakeSessionService) HandleLPREvent(ctx context.Context, e event.Event) error { return nil }
+
+type fakeBookingService struct {
+	capturedFilter repository.BookingFilter
+	list           []*domain.Booking
+}
+
+func (f *fakeBookingService) ListBookings(ctx context.Context, filter repository.BookingFilter) ([]*domain.Booking, error) {
+	f.capturedFilter = filter
+	if f.list != nil {
+		return f.list, nil
+	}
+	return []*domain.Booking{}, nil
+}
+func (f *fakeBookingService) CreateBooking(ctx context.Context, req service.CreateBookingRequest) (*domain.Booking, error) {
+	return nil, domain.ErrForbidden
+}
+func (f *fakeBookingService) CancelBooking(ctx context.Context, bookingID, actorID uuid.UUID) error {
+	return domain.ErrNotFound
+}
+func (f *fakeBookingService) GetBooking(ctx context.Context, id uuid.UUID) (*domain.Booking, error) {
+	return nil, domain.ErrNotFound
+}
+
+type fakeInvitationService struct {
+	capturedFilter repository.InvitationFilter
+}
+
+func (f *fakeInvitationService) ListInvitations(ctx context.Context, filter repository.InvitationFilter) ([]*domain.Invitation, error) {
+	f.capturedFilter = filter
+	return []*domain.Invitation{}, nil
+}
+func (f *fakeInvitationService) CreateInvitation(ctx context.Context, req service.CreateInvitationRequest) (*domain.Invitation, error) {
+	return nil, domain.ErrForbidden
+}
+func (f *fakeInvitationService) AcceptInvitation(ctx context.Context, token string) (*domain.Invitation, error) {
+	return nil, domain.ErrNotFound
+}
+func (f *fakeInvitationService) RevokeInvitation(ctx context.Context, id, actorID uuid.UUID) error {
+	return domain.ErrNotFound
+}
+func (f *fakeInvitationService) GetInvitation(ctx context.Context, id uuid.UUID) (*domain.Invitation, error) {
+	return nil, domain.ErrNotFound
+}
+func (f *fakeInvitationService) GetByToken(ctx context.Context, token string) (*domain.Invitation, error) {
+	return nil, domain.ErrNotFound
+}
+func (f *fakeInvitationService) ValidatePlate(ctx context.Context, plate string) (*domain.Invitation, error) {
+	return nil, domain.ErrNotFound
+}
+
+// makeJWTWithEmail creates a JWT that includes the email claim.
+func makeJWTWithEmail(t *testing.T, secret string, userID uuid.UUID, role domain.UserRole, email string) string {
+	t.Helper()
+	claims := jwt.MapClaims{
+		"sub":   userID.String(),
+		"role":  string(role),
+		"email": email,
+		"iat":   time.Now().UTC().Unix(),
+		"exp":   time.Now().UTC().Add(time.Hour).Unix(),
+	}
+	tok := jwt.NewWithClaims(jwt.SigningMethodHS256, claims)
+	signed, err := tok.SignedString([]byte(secret))
+	if err != nil {
+		t.Fatalf("sign token with email: %v", err)
+	}
+	return signed
+}
+
+func TestUserSessionsFilteredByOwner(t *testing.T) {
+	secret := "test-secret"
+	userID := uuid.New()
+
+	fakeSessions := &fakeSessionService{}
+	fakeSites := newFakeSiteService()
+	router := NewRouter(&config.Config{JWTSecret: secret}, Services{Sessions: fakeSessions, Sites: fakeSites}, slog.Default())
+	userToken := makeJWT(t, secret, userID, domain.RoleUser)
+
+	resp := doJSONRequest(t, router, http.MethodGet, "/api/v1/sessions", userToken, nil)
+	if resp.Code != http.StatusOK {
+		t.Fatalf("expected 200, got %d body=%s", resp.Code, resp.Body.String())
+	}
+	if fakeSessions.capturedFilter.OwnerID == nil {
+		t.Fatal("expected OwnerID to be set in session filter for user role")
+	}
+	if *fakeSessions.capturedFilter.OwnerID != userID {
+		t.Fatalf("expected OwnerID=%s, got %s", userID, *fakeSessions.capturedFilter.OwnerID)
+	}
+}
+
+func TestAdminSessionsNotFilteredByOwner(t *testing.T) {
+	secret := "test-secret"
+	adminID := uuid.New()
+
+	fakeSessions := &fakeSessionService{}
+	fakeSites := newFakeSiteService()
+	router := NewRouter(&config.Config{JWTSecret: secret}, Services{Sessions: fakeSessions, Sites: fakeSites}, slog.Default())
+	adminToken := makeJWT(t, secret, adminID, domain.RoleAdmin)
+
+	resp := doJSONRequest(t, router, http.MethodGet, "/api/v1/sessions", adminToken, nil)
+	if resp.Code != http.StatusOK {
+		t.Fatalf("expected 200, got %d body=%s", resp.Code, resp.Body.String())
+	}
+	if fakeSessions.capturedFilter.OwnerID != nil {
+		t.Fatal("expected OwnerID to be nil in session filter for admin role")
+	}
+}
+
+func TestUserBookingsResponseIncludesLicensePlate(t *testing.T) {
+	secret := "test-secret"
+	userID := uuid.New()
+	siteID := uuid.New()
+	vehicleID := uuid.New()
+
+	fakeBookings := &fakeBookingService{
+		list: []*domain.Booking{{ID: uuid.New(), SiteID: siteID, VehicleID: vehicleID, LicensePlate: "ABC-123", Status: domain.BookingConfirmed, CreatedAt: time.Now().UTC()}},
+	}
+	fakeSites := newFakeSiteService()
+	fakeSites.sites[siteID] = &domain.Site{ID: siteID, Name: "HQ", TotalSlots: 10, CreatedAt: time.Now().UTC()}
+	fakeSites.authorizedBySite[siteID] = map[uuid.UUID]bool{userID: true}
+
+	router := NewRouter(&config.Config{JWTSecret: secret}, Services{Bookings: fakeBookings, Sites: fakeSites}, slog.Default())
+	userToken := makeJWT(t, secret, userID, domain.RoleUser)
+
+	resp := doJSONRequest(t, router, http.MethodGet, "/api/v1/bookings", userToken, nil)
+	if resp.Code != http.StatusOK {
+		t.Fatalf("expected 200, got %d body=%s", resp.Code, resp.Body.String())
+	}
+	if fakeBookings.capturedFilter.OwnerID == nil || *fakeBookings.capturedFilter.OwnerID != userID {
+		t.Fatalf("expected user bookings filter to scope by owner")
+	}
+	if !bytes.Contains(resp.Body.Bytes(), []byte(`"LicensePlate":"ABC-123"`)) {
+		t.Fatalf("expected booking response to include license plate, got %s", resp.Body.String())
+	}
+}
+
+func TestUserSessionsResponseIncludesLicensePlate(t *testing.T) {
+	secret := "test-secret"
+	userID := uuid.New()
+	siteID := uuid.New()
+	vehicleID := uuid.New()
+
+	fakeSessions := &fakeSessionService{
+		list: []*domain.ParkingSession{{ID: uuid.New(), SiteID: siteID, VehicleID: vehicleID, LicensePlate: "XYZ-789", Status: domain.SessionActive, EntryAt: time.Now().UTC(), CreatedAt: time.Now().UTC()}},
+	}
+	fakeSites := newFakeSiteService()
+	fakeSites.sites[siteID] = &domain.Site{ID: siteID, Name: "HQ", TotalSlots: 10, CreatedAt: time.Now().UTC()}
+	fakeSites.authorizedBySite[siteID] = map[uuid.UUID]bool{userID: true}
+
+	router := NewRouter(&config.Config{JWTSecret: secret}, Services{Sessions: fakeSessions, Sites: fakeSites}, slog.Default())
+	userToken := makeJWT(t, secret, userID, domain.RoleUser)
+
+	resp := doJSONRequest(t, router, http.MethodGet, "/api/v1/sessions", userToken, nil)
+	if resp.Code != http.StatusOK {
+		t.Fatalf("expected 200, got %d body=%s", resp.Code, resp.Body.String())
+	}
+	if fakeSessions.capturedFilter.OwnerID == nil || *fakeSessions.capturedFilter.OwnerID != userID {
+		t.Fatalf("expected user sessions filter to scope by owner")
+	}
+	if !bytes.Contains(resp.Body.Bytes(), []byte(`"LicensePlate":"XYZ-789"`)) {
+		t.Fatalf("expected session response to include license plate, got %s", resp.Body.String())
+	}
+}
+
+func TestUserBookingsFilteredByOwner(t *testing.T) {
+	secret := "test-secret"
+	userID := uuid.New()
+
+	fakeBookings := &fakeBookingService{}
+	fakeSites := newFakeSiteService()
+	router := NewRouter(&config.Config{JWTSecret: secret}, Services{Bookings: fakeBookings, Sites: fakeSites}, slog.Default())
+	userToken := makeJWT(t, secret, userID, domain.RoleUser)
+
+	resp := doJSONRequest(t, router, http.MethodGet, "/api/v1/bookings", userToken, nil)
+	if resp.Code != http.StatusOK {
+		t.Fatalf("expected 200, got %d body=%s", resp.Code, resp.Body.String())
+	}
+	if fakeBookings.capturedFilter.OwnerID == nil {
+		t.Fatal("expected OwnerID to be set in booking filter for user role")
+	}
+	if *fakeBookings.capturedFilter.OwnerID != userID {
+		t.Fatalf("expected OwnerID=%s, got %s", userID, *fakeBookings.capturedFilter.OwnerID)
+	}
+}
+
+func TestUserInvitationsFilteredByActorOwnership(t *testing.T) {
+	secret := "test-secret"
+	userID := uuid.New()
+	email := "alice@example.com"
+
+	fakeInvitations := &fakeInvitationService{}
+	router := NewRouter(&config.Config{JWTSecret: secret}, Services{Invitations: fakeInvitations, Sites: newFakeSiteService()}, slog.Default())
+	userToken := makeJWTWithEmail(t, secret, userID, domain.RoleUser, email)
+
+	resp := doJSONRequest(t, router, http.MethodGet, "/api/v1/invitations", userToken, nil)
+	if resp.Code != http.StatusOK {
+		t.Fatalf("expected 200, got %d body=%s", resp.Code, resp.Body.String())
+	}
+	f := fakeInvitations.capturedFilter
+	if !f.OwnedByActor {
+		t.Fatal("expected OwnedByActor=true for user role invitation list")
+	}
+	if f.InviterID == nil || *f.InviterID != userID {
+		t.Fatalf("expected InviterID=%s, got %v", userID, f.InviterID)
+	}
+	if f.VisitorEmail == nil || *f.VisitorEmail != email {
+		t.Fatalf("expected VisitorEmail=%s, got %v", email, f.VisitorEmail)
+	}
+}
+
+func TestVisitorInvitationsFilteredByVisitorEmail(t *testing.T) {
+	secret := "test-secret"
+	visitorID := uuid.New()
+	email := "visitor@example.com"
+
+	fakeInvitations := &fakeInvitationService{}
+	router := NewRouter(&config.Config{JWTSecret: secret}, Services{Invitations: fakeInvitations, Sites: newFakeSiteService()}, slog.Default())
+	visitorToken := makeJWTWithEmail(t, secret, visitorID, domain.RoleVisitor, email)
+
+	resp := doJSONRequest(t, router, http.MethodGet, "/api/v1/invitations", visitorToken, nil)
+	if resp.Code != http.StatusOK {
+		t.Fatalf("expected 200, got %d body=%s", resp.Code, resp.Body.String())
+	}
+	f := fakeInvitations.capturedFilter
+	if f.OwnedByActor {
+		t.Fatal("expected OwnedByActor=false for visitor role invitation list")
+	}
+	if f.InviterID != nil {
+		t.Fatalf("expected InviterID=nil for visitor role, got %v", f.InviterID)
+	}
+	if f.VisitorEmail == nil || *f.VisitorEmail != email {
+		t.Fatalf("expected VisitorEmail=%s, got %v", email, f.VisitorEmail)
+	}
+}
+
+func TestVisitorInvitationsWithoutEmailClaimForbidden(t *testing.T) {
+	secret := "test-secret"
+	visitorID := uuid.New()
+
+	fakeInvitations := &fakeInvitationService{}
+	router := NewRouter(&config.Config{JWTSecret: secret}, Services{Invitations: fakeInvitations, Sites: newFakeSiteService()}, slog.Default())
+	visitorTokenNoEmail := makeJWT(t, secret, visitorID, domain.RoleVisitor)
+
+	resp := doJSONRequest(t, router, http.MethodGet, "/api/v1/invitations", visitorTokenNoEmail, nil)
+	if resp.Code != http.StatusForbidden {
+		t.Fatalf("expected 403, got %d body=%s", resp.Code, resp.Body.String())
+	}
+}
+
+func TestSiteManagerCannotCreateGateForUnassignedSite(t *testing.T) {
+	secret := "test-secret"
+	managerID := uuid.New()
+	siteID := uuid.New()
+
+	fakeSites := newFakeSiteService()
+	fakeSites.sites[siteID] = &domain.Site{ID: siteID, Name: "HQ", TotalSlots: 5, CreatedAt: time.Now().UTC()}
+	// manager intentionally not authorized for this site
+
+	fakeGates := &fakeGateService{}
+	router := NewRouter(&config.Config{JWTSecret: secret}, Services{Sites: fakeSites, Gates: fakeGates}, slog.Default())
+	managerToken := makeJWT(t, secret, managerID, domain.RoleSiteManager)
+
+	resp := doJSONRequest(
+		t,
+		router,
+		http.MethodPost,
+		"/api/v1/gates",
+		managerToken,
+		map[string]any{"site_id": siteID, "name": "Entry A", "unifi_door_id": "door-1", "direction": "entry"},
+	)
+	if resp.Code != http.StatusForbidden {
+		t.Fatalf("expected 403 for unassigned site manager gate creation, got %d body=%s", resp.Code, resp.Body.String())
+	}
+}
+
+func TestUserCannotSimulateLPR(t *testing.T) {
+	secret := "test-secret"
+	userID := uuid.New()
+
+	sim := &noopSimulator{}
+	router := NewRouter(&config.Config{JWTSecret: secret}, Services{Sites: newFakeSiteService(), Simulator: sim}, slog.Default())
+	userToken := makeJWT(t, secret, userID, domain.RoleUser)
+
+	resp := doJSONRequest(t, router, http.MethodPost, "/api/v1/dev/simulate/lpr", userToken,
+		map[string]any{"license_plate": "ABC-123", "direction": "entry", "unifi_door_id": "door-1"},
+	)
+	if resp.Code != http.StatusForbidden {
+		t.Fatalf("expected 403 for user simulate LPR, got %d body=%s", resp.Code, resp.Body.String())
+	}
+}
+
+func TestOperatorCanSimulateLPR(t *testing.T) {
+	secret := "test-secret"
+	opID := uuid.New()
+
+	sim := &noopSimulator{}
+	router := NewRouter(&config.Config{JWTSecret: secret}, Services{Sites: newFakeSiteService(), Simulator: sim}, slog.Default())
+	opToken := makeJWT(t, secret, opID, domain.RoleOperator)
+
+	resp := doJSONRequest(t, router, http.MethodPost, "/api/v1/dev/simulate/lpr", opToken,
+		map[string]any{"license_plate": "ABC-123", "direction": "entry", "unifi_door_id": "door-1"},
+	)
+	if resp.Code != http.StatusAccepted {
+		t.Fatalf("expected 202 for operator simulate LPR, got %d body=%s", resp.Code, resp.Body.String())
+	}
+}
+
+type noopSimulator struct{}
+
+func (n *noopSimulator) SendLPR(plate, direction, unifiDoorID string) {}

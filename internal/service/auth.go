@@ -74,6 +74,7 @@ func (s *authService) issueToken(u *domain.User) (string, error) {
 	now := time.Now().UTC()
 	claims := jwt.MapClaims{
 		"sub":  u.ID.String(),
+		"email": u.Email,
 		"role": string(u.Role),
 		"iat":  now.Unix(),
 		"exp":  now.Add(s.jwtExpiry).Unix(),

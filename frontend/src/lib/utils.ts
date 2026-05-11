@@ -18,6 +18,35 @@ export function short(id: string | null | undefined): string {
     return id.slice(0, 8) + '…';
 }
 
+export type VehicleDisplay = {
+    title: string;
+    primary: string;
+    secondary: string;
+};
+
+export function vehicleDisplay(
+    role: string,
+    vehicleID: string | null | undefined,
+    licensePlate: string | null | undefined,
+): VehicleDisplay {
+    const plate = licensePlate?.trim() || '—';
+    const id = vehicleID?.trim() || '—';
+
+    if (role === 'admin') {
+        return {
+            title: vehicleID || licensePlate || '—',
+            primary: short(vehicleID),
+            secondary: plate,
+        };
+    }
+
+    return {
+        title: licensePlate || vehicleID || '—',
+        primary: plate,
+        secondary: '',
+    };
+}
+
 export function duration(from: string, to: string | null | undefined): string {
     if (!to) return 'ongoing';
     const ms = new Date(to).getTime() - new Date(from).getTime();
