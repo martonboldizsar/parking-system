@@ -18,13 +18,13 @@ export const server_loads = [2];
 
 export const dictionary = {
 		"/": [~3],
-		"/(app)/audit": [~4,[2]],
-		"/(app)/bookings": [~5,[2]],
-		"/(app)/dashboard": [~6,[2]],
-		"/(app)/invitations": [~7,[2]],
+		"/(app)/audit": [~8,[2]],
+		"/(app)/bookings": [~4,[2]],
+		"/(app)/dashboard": [~5,[2]],
+		"/(app)/invitations": [~9,[2]],
 		"/login": [~10],
-		"/(app)/sessions": [~8,[2]],
-		"/(app)/sites": [~9,[2]]
+		"/(app)/sessions": [~7,[2]],
+		"/(app)/sites": [~6,[2]]
 	};
 
 export const hooks = {
