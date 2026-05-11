@@ -22,33 +22,88 @@ type BookingService interface {
 
 // CreateBookingRequest carries the inputs for a new booking.
 type CreateBookingRequest struct {
-	VehicleID uuid.UUID
-	SiteID    uuid.UUID
-	SpotLabel string
-	StartAt   time.Time
-	EndAt     time.Time
-	ActorID   uuid.UUID
+	VehicleID    uuid.UUID
+	LicensePlate string
+	SiteID       uuid.UUID
+	SpotLabel    string
+	StartAt      time.Time
+	EndAt        time.Time
+	ActorID      uuid.UUID
+	ActorRole    domain.UserRole
 }
 
 type bookingService struct {
-	bookings repository.BookingRepository
-	audit    AuditService
+	bookings   repository.BookingRepository
+	vehicles   repository.VehicleRepository
+	sites      repository.SiteRepository
+	siteAccess repository.SiteAuthorizationRepository
+	audit      AuditService
 }
 
 // NewBookingService returns a new BookingService.
 func NewBookingService(
 	bookings repository.BookingRepository,
+	vehicles repository.VehicleRepository,
+	sites repository.SiteRepository,
+	siteAccess repository.SiteAuthorizationRepository,
 	audit AuditService,
 ) BookingService {
-	return &bookingService{bookings: bookings, audit: audit}
+	return &bookingService{
+		bookings:   bookings,
+		vehicles:   vehicles,
+		sites:      sites,
+		siteAccess: siteAccess,
+		audit:      audit,
+	}
 }
 
 func (s *bookingService) CreateBooking(ctx context.Context, req CreateBookingRequest) (*domain.Booking, error) {
+	if req.ActorID == uuid.Nil {
+		return nil, domain.ErrUnauthorized
+	}
 	if !req.EndAt.After(req.StartAt) {
 		return nil, fmt.Errorf("%w: end_at must be after start_at", domain.ErrInvalidInput)
 	}
 
-	overlap, err := s.bookings.HasOverlap(ctx, req.VehicleID, req.StartAt, req.EndAt, nil)
+	if req.ActorRole != domain.RoleAdmin {
+		authorized, err := s.siteAccess.IsAuthorized(ctx, req.ActorID, req.SiteID)
+		if err != nil {
+			return nil, err
+		}
+		if !authorized {
+			return nil, domain.ErrForbidden
+		}
+	}
+
+	var vehicleID uuid.UUID
+	switch {
+	case req.VehicleID != uuid.Nil:
+		vehicleID = req.VehicleID
+	case req.LicensePlate != "":
+		vehicle, err := s.vehicles.Upsert(ctx, req.LicensePlate, &req.ActorID)
+		if err != nil {
+			return nil, fmt.Errorf("upsert vehicle: %w", err)
+		}
+		vehicleID = vehicle.ID
+	default:
+		return nil, fmt.Errorf("%w: vehicle_id or license_plate is required", domain.ErrInvalidInput)
+	}
+
+	site, err := s.sites.GetByID(ctx, req.SiteID)
+	if err != nil {
+		return nil, err
+	}
+	if site.TotalSlots > 0 {
+		overlappingAtSite, err := s.bookings.CountConfirmedOverlappingSite(ctx, req.SiteID, req.StartAt, req.EndAt)
+		if err != nil {
+			return nil, err
+		}
+		if overlappingAtSite >= site.TotalSlots {
+			return nil, fmt.Errorf("%w: no slot capacity available for the selected window", domain.ErrConflict)
+		}
+	}
+
+	overlap, err := s.bookings.HasOverlap(ctx, vehicleID, req.StartAt, req.EndAt, nil)
 	if err != nil {
 		return nil, err
 	}
@@ -58,7 +113,7 @@ func (s *bookingService) CreateBooking(ctx context.Context, req CreateBookingReq
 
 	b := &domain.Booking{
 		ID:        uuid.New(),
-		VehicleID: req.VehicleID,
+		VehicleID: vehicleID,
 		SiteID:    req.SiteID,
 		SpotLabel: req.SpotLabel,
 		StartAt:   req.StartAt,

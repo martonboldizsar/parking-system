@@ -130,6 +130,61 @@ func (r *SessionRepo) ListStaleSessions(ctx context.Context, olderThan time.Time
 	return collectSessions(rows)
 }
 
+func (r *SessionRepo) CountActiveBySite(ctx context.Context, siteID uuid.UUID) (int, error) {
+	var count int
+	err := r.db.QueryRow(ctx,
+		`SELECT COUNT(1) FROM parking_sessions WHERE site_id=$1 AND status='active'`,
+		siteID,
+	).Scan(&count)
+	if err != nil {
+		return 0, err
+	}
+	return count, nil
+}
+
+func (r *SessionRepo) ListActiveDetailedBySite(ctx context.Context, siteID uuid.UUID, limit int) ([]*domain.SiteSlotSession, error) {
+	if limit <= 0 || limit > 500 {
+		limit = 200
+	}
+
+	rows, err := r.db.Query(ctx, `
+		SELECT
+			s.id,
+			s.vehicle_id,
+			v.license_plate,
+			s.entry_at,
+			s.booking_id,
+			s.invitation_id
+		FROM parking_sessions s
+		JOIN vehicles v ON v.id = s.vehicle_id
+		WHERE s.site_id = $1 AND s.status = 'active'
+		ORDER BY s.entry_at DESC
+		LIMIT $2`,
+		siteID, limit,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	var out []*domain.SiteSlotSession
+	for rows.Next() {
+		var rec domain.SiteSlotSession
+		if err := rows.Scan(
+			&rec.SessionID,
+			&rec.VehicleID,
+			&rec.LicensePlate,
+			&rec.EntryAt,
+			&rec.BookingID,
+			&rec.InvitationID,
+		); err != nil {
+			return nil, err
+		}
+		out = append(out, &rec)
+	}
+	return out, rows.Err()
+}
+
 // ── scan helpers ──────────────────────────
 
 func scanSession(row pgx.Row) (*domain.ParkingSession, error) {

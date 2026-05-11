@@ -34,7 +34,45 @@ type Site struct {
 	ID          uuid.UUID
 	Name        string
 	Description string
+	TotalSlots  int
 	CreatedAt   time.Time
+}
+
+// SiteSlotBooking provides booking-level details for slot planning views.
+type SiteSlotBooking struct {
+	BookingID     uuid.UUID
+	VehicleID     uuid.UUID
+	LicensePlate  string
+	UserID        *uuid.UUID
+	UserName      string
+	SpotLabel     string
+	StartAt       time.Time
+	EndAt         time.Time
+	Status        BookingStatus
+	InvitationID  *uuid.UUID
+}
+
+// SiteSlotSession provides active occupancy details per site.
+type SiteSlotSession struct {
+	SessionID     uuid.UUID
+	VehicleID     uuid.UUID
+	LicensePlate  string
+	EntryAt       time.Time
+	BookingID     *uuid.UUID
+	InvitationID  *uuid.UUID
+}
+
+// SiteSlotMetrics represents derived slot state for a site in a time window.
+type SiteSlotMetrics struct {
+	SiteID          uuid.UUID
+	WindowFrom      time.Time
+	WindowUntil     time.Time
+	TotalSlots      int
+	OccupiedNow     int
+	BookedInWindow  int
+	AvailableNow    int
+	Bookings        []*SiteSlotBooking
+	ActiveSessions  []*SiteSlotSession
 }
 
 // ──────────────────────────────────────────

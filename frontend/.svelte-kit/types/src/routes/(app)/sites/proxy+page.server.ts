@@ -25,12 +25,14 @@ export const actions = {
         const fd = await request.formData();
         const name = String(fd.get('name') ?? '');
         const description = String(fd.get('description') ?? '');
+        const total_slots = Number(fd.get('total_slots') ?? 0);
 
         if (!name) return fail(400, { error: 'Name is required' });
+        if (Number.isNaN(total_slots) || total_slots < 0) return fail(400, { error: 'Total slots must be zero or positive' });
 
         const res = await authApi(token, '/api/v1/sites', {
             method: 'POST',
-            body: JSON.stringify({ name, description })
+            body: JSON.stringify({ name, description, total_slots })
         });
         const body = await res.json();
         if (!res.ok) return fail(res.status, { error: body.error ?? 'Failed to create site' });
@@ -59,6 +61,25 @@ export const actions = {
         const body = await res.json();
         if (!res.ok) return fail(res.status, { error: body.error ?? 'Failed to create gate' });
         return { ok: true, action: 'createGate' };
+    },
+
+    updateCapacity: async ({ request, cookies }: import('./$types').RequestEvent) => {
+        const token = cookies.get(AUTH_COOKIE);
+        if (!token) return fail(401, { error: 'Not authenticated' });
+
+        const fd = await request.formData();
+        const site_id = String(fd.get('site_id') ?? '');
+        const total_slots = Number(fd.get('total_slots') ?? 0);
+        if (!site_id) return fail(400, { error: 'Site ID is required' });
+        if (Number.isNaN(total_slots) || total_slots < 0) return fail(400, { error: 'Total slots must be zero or positive' });
+
+        const res = await authApi(token, `/api/v1/sites/${site_id}/capacity`, {
+            method: 'PUT',
+            body: JSON.stringify({ total_slots })
+        });
+        const body = await res.json().catch(() => ({}));
+        if (!res.ok) return fail(res.status, { error: (body as any).error ?? 'Failed to update capacity' });
+        return { ok: true, action: 'updateCapacity' };
     },
 
     simulateLpr: async ({ request }: import('./$types').RequestEvent) => {

@@ -74,6 +74,17 @@ type SiteRepository interface {
 	Create(ctx context.Context, s *domain.Site) error
 	GetByID(ctx context.Context, id uuid.UUID) (*domain.Site, error)
 	List(ctx context.Context) ([]*domain.Site, error)
+	ListByIDs(ctx context.Context, ids []uuid.UUID) ([]*domain.Site, error)
+	UpdateTotalSlots(ctx context.Context, id uuid.UUID, totalSlots int) error
+}
+
+// SiteAuthorizationRepository stores user-to-site booking permissions.
+type SiteAuthorizationRepository interface {
+	Grant(ctx context.Context, userID, siteID uuid.UUID) error
+	Revoke(ctx context.Context, userID, siteID uuid.UUID) error
+	IsAuthorized(ctx context.Context, userID, siteID uuid.UUID) (bool, error)
+	ListSiteIDsByUser(ctx context.Context, userID uuid.UUID) ([]uuid.UUID, error)
+	ListUserIDsBySite(ctx context.Context, siteID uuid.UUID) ([]uuid.UUID, error)
 }
 
 // ──────────────────────────────────────────
@@ -130,6 +141,10 @@ type BookingRepository interface {
 	FindActiveForVehicle(ctx context.Context, vehicleID uuid.UUID, at time.Time) (*domain.Booking, error)
 	// ListExpiredConfirmed returns confirmed bookings whose end_at has passed.
 	ListExpiredConfirmed(ctx context.Context, before time.Time) ([]*domain.Booking, error)
+	// CountConfirmedOverlappingSite counts confirmed bookings that overlap [start, end) at a site.
+	CountConfirmedOverlappingSite(ctx context.Context, siteID uuid.UUID, start, end time.Time) (int, error)
+	// ListDetailedBySiteWindow returns bookings with vehicle/owner details in a window.
+	ListDetailedBySiteWindow(ctx context.Context, siteID uuid.UUID, from, until time.Time, limit int) ([]*domain.SiteSlotBooking, error)
 }
 
 // ──────────────────────────────────────────
@@ -146,6 +161,10 @@ type SessionRepository interface {
 	List(ctx context.Context, f SessionFilter) ([]*domain.ParkingSession, error)
 	// ListStaleSessions returns active sessions older than the given threshold.
 	ListStaleSessions(ctx context.Context, olderThan time.Time) ([]*domain.ParkingSession, error)
+	// CountActiveBySite counts active sessions (currently occupied slots) for a site.
+	CountActiveBySite(ctx context.Context, siteID uuid.UUID) (int, error)
+	// ListActiveDetailedBySite returns active occupancy details with vehicle plate.
+	ListActiveDetailedBySite(ctx context.Context, siteID uuid.UUID, limit int) ([]*domain.SiteSlotSession, error)
 }
 
 // ──────────────────────────────────────────

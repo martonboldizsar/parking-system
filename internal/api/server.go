@@ -2,6 +2,7 @@
 package api
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -59,15 +60,20 @@ func NewRouter(cfg *config.Config, svc Services, log *slog.Logger) http.Handler 
 		r.Get("/api/v1/sites", listSitesHandler(svc.Sites))
 		r.Post("/api/v1/sites", createSiteHandler(svc.Sites))
 		r.Get("/api/v1/sites/{id}", getSiteHandler(svc.Sites))
+		r.Get("/api/v1/sites/{id}/slot-metrics", getSiteSlotMetricsHandler(svc.Sites))
+		r.Put("/api/v1/sites/{id}/capacity", updateSiteCapacityHandler(svc.Sites))
+		r.Get("/api/v1/sites/{id}/authorizations", listSiteAuthorizationsHandler(svc.Sites))
+		r.Post("/api/v1/sites/{id}/authorizations", grantSiteAuthorizationHandler(svc.Sites))
+		r.Delete("/api/v1/sites/{id}/authorizations/{user_id}", revokeSiteAuthorizationHandler(svc.Sites))
 
 		// Sessions
-		r.Get("/api/v1/sessions", listSessionsHandler(svc.Sessions))
+		r.Get("/api/v1/sessions", listSessionsHandler(svc.Sessions, svc.Sites))
 		r.Post("/api/v1/sessions", startSessionHandler(svc.Sessions))
 		r.Get("/api/v1/sessions/{id}", getSessionHandler(svc.Sessions))
 		r.Patch("/api/v1/sessions/{id}/end", endSessionHandler(svc.Sessions))
 
 		// Bookings
-		r.Get("/api/v1/bookings", listBookingsHandler(svc.Bookings))
+		r.Get("/api/v1/bookings", listBookingsHandler(svc.Bookings, svc.Sites))
 		r.Post("/api/v1/bookings", createBookingHandler(svc.Bookings))
 		r.Get("/api/v1/bookings/{id}", getBookingHandler(svc.Bookings))
 		r.Delete("/api/v1/bookings/{id}", cancelBookingHandler(svc.Bookings))
@@ -79,7 +85,7 @@ func NewRouter(cfg *config.Config, svc Services, log *slog.Logger) http.Handler 
 		r.Delete("/api/v1/invitations/{id}", revokeInvitationHandler(svc.Invitations))
 
 		// Gates
-		r.Get("/api/v1/gates", listGatesHandler(svc.Gates))
+		r.Get("/api/v1/gates", listGatesHandler(svc.Gates, svc.Sites))
 		r.Post("/api/v1/gates", createGateHandler(svc.Gates))
 		r.Get("/api/v1/gates/{id}", getGateHandler(svc.Gates))
 		r.Post("/api/v1/gates/{id}/unlock", unlockGateHandler(svc.Gates))
@@ -145,6 +151,40 @@ func actorID(r *http.Request) uuid.UUID {
 		return uuid.Nil
 	}
 	return id
+}
+
+func actorRole(r *http.Request) domain.UserRole {
+	claims, ok := middleware.ClaimsFromContext(r.Context())
+	if !ok {
+		return ""
+	}
+	rawRole, ok := claims["role"]
+	if !ok {
+		return ""
+	}
+
+	var role string
+	switch v := rawRole.(type) {
+	case string:
+		role = v
+	case []byte:
+		role = string(v)
+	default:
+		role = fmt.Sprint(v)
+	}
+	return domain.UserRole(role)
+}
+
+func authorizedSiteSet(ctx context.Context, sites service.SiteService, userID uuid.UUID, role domain.UserRole) (map[uuid.UUID]struct{}, error) {
+	list, err := sites.ListSites(ctx, userID, role)
+	if err != nil {
+		return nil, err
+	}
+	set := make(map[uuid.UUID]struct{}, len(list))
+	for _, s := range list {
+		set[s.ID] = struct{}{}
+	}
+	return set, nil
 }
 
 func httpStatusForError(err error) int {
@@ -227,9 +267,9 @@ func createUserHandler(auth service.AuthService) http.HandlerFunc {
 
 func listSitesHandler(sites service.SiteService) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		list, err := sites.ListSites(r.Context())
+		list, err := sites.ListSites(r.Context(), actorID(r), actorRole(r))
 		if err != nil {
-			writeError(w, http.StatusInternalServerError, err.Error())
+			writeError(w, httpStatusForError(err), err.Error())
 			return
 		}
 		writeJSON(w, http.StatusOK, list)
@@ -241,6 +281,15 @@ func getSiteHandler(sites service.SiteService) http.HandlerFunc {
 		id, err := parseUUID(chi.URLParam(r, "id"))
 		if err != nil {
 			writeError(w, http.StatusBadRequest, "invalid id")
+			return
+		}
+		authorized, err := sites.IsAuthorized(r.Context(), actorID(r), id, actorRole(r))
+		if err != nil {
+			writeError(w, httpStatusForError(err), err.Error())
+			return
+		}
+		if !authorized {
+			writeError(w, http.StatusForbidden, domain.ErrForbidden.Error())
 			return
 		}
 		site, err := sites.GetSite(r.Context(), id)
@@ -256,6 +305,7 @@ func createSiteHandler(sites service.SiteService) http.HandlerFunc {
 	type request struct {
 		Name        string `json:"name"`
 		Description string `json:"description"`
+		TotalSlots  int    `json:"total_slots"`
 	}
 	return func(w http.ResponseWriter, r *http.Request) {
 		var req request
@@ -267,7 +317,7 @@ func createSiteHandler(sites service.SiteService) http.HandlerFunc {
 			writeError(w, http.StatusUnprocessableEntity, "name is required")
 			return
 		}
-		site, err := sites.CreateSite(r.Context(), req.Name, req.Description)
+		site, err := sites.CreateSite(r.Context(), req.Name, req.Description, req.TotalSlots)
 		if err != nil {
 			writeError(w, httpStatusForError(err), err.Error())
 			return
@@ -276,15 +326,162 @@ func createSiteHandler(sites service.SiteService) http.HandlerFunc {
 	}
 }
 
+func updateSiteCapacityHandler(sites service.SiteService) http.HandlerFunc {
+	type request struct {
+		TotalSlots int `json:"total_slots"`
+	}
+	return func(w http.ResponseWriter, r *http.Request) {
+		siteID, err := parseUUID(chi.URLParam(r, "id"))
+		if err != nil {
+			writeError(w, http.StatusBadRequest, "invalid id")
+			return
+		}
+
+		var req request
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			writeError(w, http.StatusBadRequest, "invalid request body")
+			return
+		}
+
+		if actorRole(r) != domain.RoleAdmin {
+			writeError(w, http.StatusForbidden, domain.ErrForbidden.Error())
+			return
+		}
+
+		if err := sites.UpdateCapacity(r.Context(), siteID, req.TotalSlots); err != nil {
+			writeError(w, httpStatusForError(err), err.Error())
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"site_id": siteID, "total_slots": req.TotalSlots})
+	}
+}
+
+func getSiteSlotMetricsHandler(sites service.SiteService) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		siteID, err := parseUUID(chi.URLParam(r, "id"))
+		if err != nil {
+			writeError(w, http.StatusBadRequest, "invalid id")
+			return
+		}
+
+		now := time.Now().UTC()
+		from := now
+		until := now.Add(24 * time.Hour)
+
+		if q := r.URL.Query().Get("from"); q != "" {
+			if t, err := time.Parse(time.RFC3339, q); err == nil {
+				from = t
+			} else {
+				writeError(w, http.StatusBadRequest, "invalid from; must be RFC3339")
+				return
+			}
+		}
+		if q := r.URL.Query().Get("until"); q != "" {
+			if t, err := time.Parse(time.RFC3339, q); err == nil {
+				until = t
+			} else {
+				writeError(w, http.StatusBadRequest, "invalid until; must be RFC3339")
+				return
+			}
+		}
+
+		metrics, err := sites.GetSlotMetrics(r.Context(), service.SlotMetricsRequest{
+			SiteID:    siteID,
+			From:      from,
+			Until:     until,
+			ActorID:   actorID(r),
+			ActorRole: actorRole(r),
+		})
+		if err != nil {
+			writeError(w, httpStatusForError(err), err.Error())
+			return
+		}
+		writeJSON(w, http.StatusOK, metrics)
+	}
+}
+
+func listSiteAuthorizationsHandler(sites service.SiteService) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		siteID, err := parseUUID(chi.URLParam(r, "id"))
+		if err != nil {
+			writeError(w, http.StatusBadRequest, "invalid id")
+			return
+		}
+		ids, err := sites.ListAuthorizedUserIDs(r.Context(), actorID(r), siteID, actorRole(r))
+		if err != nil {
+			writeError(w, httpStatusForError(err), err.Error())
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"site_id": siteID, "user_ids": ids})
+	}
+}
+
+func grantSiteAuthorizationHandler(sites service.SiteService) http.HandlerFunc {
+	type request struct {
+		UserID uuid.UUID `json:"user_id"`
+	}
+	return func(w http.ResponseWriter, r *http.Request) {
+		siteID, err := parseUUID(chi.URLParam(r, "id"))
+		if err != nil {
+			writeError(w, http.StatusBadRequest, "invalid id")
+			return
+		}
+		var req request
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			writeError(w, http.StatusBadRequest, "invalid request body")
+			return
+		}
+		if err := sites.GrantAccess(r.Context(), actorID(r), req.UserID, siteID, actorRole(r)); err != nil {
+			writeError(w, httpStatusForError(err), err.Error())
+			return
+		}
+		writeJSON(w, http.StatusCreated, map[string]any{"site_id": siteID, "user_id": req.UserID})
+	}
+}
+
+func revokeSiteAuthorizationHandler(sites service.SiteService) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		siteID, err := parseUUID(chi.URLParam(r, "id"))
+		if err != nil {
+			writeError(w, http.StatusBadRequest, "invalid site id")
+			return
+		}
+		userID, err := parseUUID(chi.URLParam(r, "user_id"))
+		if err != nil {
+			writeError(w, http.StatusBadRequest, "invalid user id")
+			return
+		}
+		if err := sites.RevokeAccess(r.Context(), actorID(r), userID, siteID, actorRole(r)); err != nil {
+			writeError(w, httpStatusForError(err), err.Error())
+			return
+		}
+		w.WriteHeader(http.StatusNoContent)
+	}
+}
+
 // ── sessions ──────────────────────────────
 
-func listSessionsHandler(sessions service.SessionService) http.HandlerFunc {
+func listSessionsHandler(sessions service.SessionService, sites service.SiteService) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		list, err := sessions.ListSessions(r.Context(), repository.SessionFilter{Limit: 50})
 		if err != nil {
 			writeError(w, http.StatusInternalServerError, err.Error())
 			return
 		}
+
+		siteSet, err := authorizedSiteSet(r.Context(), sites, actorID(r), actorRole(r))
+		if err != nil {
+			writeError(w, httpStatusForError(err), err.Error())
+			return
+		}
+		filtered := make([]*domain.ParkingSession, 0, len(list))
+		for _, sess := range list {
+			if _, ok := siteSet[sess.SiteID]; ok {
+				filtered = append(filtered, sess)
+			}
+		}
+
+		list = filtered
 		writeJSON(w, http.StatusOK, list)
 	}
 }
@@ -348,13 +545,27 @@ func endSessionHandler(sessions service.SessionService) http.HandlerFunc {
 
 // ── bookings ──────────────────────────────
 
-func listBookingsHandler(bookings service.BookingService) http.HandlerFunc {
+func listBookingsHandler(bookings service.BookingService, sites service.SiteService) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		list, err := bookings.ListBookings(r.Context(), repository.BookingFilter{Limit: 50})
 		if err != nil {
 			writeError(w, http.StatusInternalServerError, err.Error())
 			return
 		}
+
+		siteSet, err := authorizedSiteSet(r.Context(), sites, actorID(r), actorRole(r))
+		if err != nil {
+			writeError(w, httpStatusForError(err), err.Error())
+			return
+		}
+		filtered := make([]*domain.Booking, 0, len(list))
+		for _, b := range list {
+			if _, ok := siteSet[b.SiteID]; ok {
+				filtered = append(filtered, b)
+			}
+		}
+
+		list = filtered
 		writeJSON(w, http.StatusOK, list)
 	}
 }
@@ -362,6 +573,7 @@ func listBookingsHandler(bookings service.BookingService) http.HandlerFunc {
 func createBookingHandler(bookings service.BookingService) http.HandlerFunc {
 	type request struct {
 		VehicleID uuid.UUID `json:"vehicle_id"`
+		LicensePlate string `json:"license_plate"`
 		SiteID    uuid.UUID `json:"site_id"`
 		SpotLabel string    `json:"spot_label"`
 		StartAt   time.Time `json:"start_at"`
@@ -374,12 +586,14 @@ func createBookingHandler(bookings service.BookingService) http.HandlerFunc {
 			return
 		}
 		b, err := bookings.CreateBooking(r.Context(), service.CreateBookingRequest{
-			VehicleID: req.VehicleID,
-			SiteID:    req.SiteID,
-			SpotLabel: req.SpotLabel,
-			StartAt:   req.StartAt,
-			EndAt:     req.EndAt,
-			ActorID:   actorID(r),
+			VehicleID:    req.VehicleID,
+			LicensePlate: req.LicensePlate,
+			SiteID:       req.SiteID,
+			SpotLabel:    req.SpotLabel,
+			StartAt:      req.StartAt,
+			EndAt:        req.EndAt,
+			ActorID:      actorID(r),
+			ActorRole:    actorRole(r),
 		})
 		if err != nil {
 			writeError(w, httpStatusForError(err), err.Error())
@@ -536,12 +750,21 @@ func createGateHandler(gates service.GateService) http.HandlerFunc {
 	}
 }
 
-func listGatesHandler(gates service.GateService) http.HandlerFunc {
+func listGatesHandler(gates service.GateService, sites service.SiteService) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		siteIDStr := r.URL.Query().Get("site_id")
 		siteID, err := parseUUID(siteIDStr)
 		if err != nil {
 			writeError(w, http.StatusBadRequest, "site_id query param required")
+			return
+		}
+		authorized, err := sites.IsAuthorized(r.Context(), actorID(r), siteID, actorRole(r))
+		if err != nil {
+			writeError(w, httpStatusForError(err), err.Error())
+			return
+		}
+		if !authorized {
+			writeError(w, http.StatusForbidden, domain.ErrForbidden.Error())
 			return
 		}
 		list, err := gates.ListGates(r.Context(), siteID)

@@ -151,6 +151,78 @@ func (r *BookingRepo) ListExpiredConfirmed(ctx context.Context, before time.Time
 	return out, rows.Err()
 }
 
+func (r *BookingRepo) CountConfirmedOverlappingSite(ctx context.Context, siteID uuid.UUID, start, end time.Time) (int, error) {
+	var count int
+	err := r.db.QueryRow(ctx, `
+		SELECT COUNT(1)
+		FROM bookings
+		WHERE site_id = $1
+		  AND status = 'confirmed'
+		  AND tstzrange(start_at, end_at, '[)') && tstzrange($2, $3, '[)')`,
+		siteID, start, end,
+	).Scan(&count)
+	if err != nil {
+		return 0, err
+	}
+	return count, nil
+}
+
+func (r *BookingRepo) ListDetailedBySiteWindow(ctx context.Context, siteID uuid.UUID, from, until time.Time, limit int) ([]*domain.SiteSlotBooking, error) {
+	if limit <= 0 || limit > 500 {
+		limit = 200
+	}
+
+	rows, err := r.db.Query(ctx, `
+		SELECT
+			b.id,
+			b.vehicle_id,
+			v.license_plate,
+			v.owner_id,
+			COALESCE(u.name, ''),
+			b.spot_label,
+			b.start_at,
+			b.end_at,
+			b.status,
+			b.invitation_id
+		FROM bookings b
+		JOIN vehicles v ON v.id = b.vehicle_id
+		LEFT JOIN users u ON u.id = v.owner_id
+		WHERE b.site_id = $1
+		  AND b.end_at > $2
+		  AND b.start_at < $3
+		ORDER BY b.start_at ASC
+		LIMIT $4`,
+		siteID, from, until, limit,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	var out []*domain.SiteSlotBooking
+	for rows.Next() {
+		var rec domain.SiteSlotBooking
+		var status string
+		if err := rows.Scan(
+			&rec.BookingID,
+			&rec.VehicleID,
+			&rec.LicensePlate,
+			&rec.UserID,
+			&rec.UserName,
+			&rec.SpotLabel,
+			&rec.StartAt,
+			&rec.EndAt,
+			&status,
+			&rec.InvitationID,
+		); err != nil {
+			return nil, err
+		}
+		rec.Status = domain.BookingStatus(status)
+		out = append(out, &rec)
+	}
+	return out, rows.Err()
+}
+
 // ── scan helpers ──────────────────────────
 
 func scanBooking(s bookingScanner) (*domain.Booking, error) {

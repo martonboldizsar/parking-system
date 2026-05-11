@@ -8,6 +8,7 @@
     // Site creation form
     let siteName = $state("");
     let siteDesc = $state("");
+    let siteTotalSlots = $state(0);
     let showSiteForm = $state(false);
 
     // Gate creation form
@@ -25,9 +26,12 @@
 
     // Selected site
     let selectedSiteId = $state("");
+    let capacitySlots = $state(0);
 
     $effect(() => {
         selectedSiteId = data.selectedSiteId ?? "";
+        const selected = data.sites.find((s: any) => s.ID === selectedSiteId);
+        capacitySlots = Number(selected?.TotalSlots ?? 0);
     });
 
     function switchSite(id: string) {
@@ -86,7 +90,7 @@
             for the result.
         </div>
     {/if}
-    {#if form?.ok && (form?.action === "createSite" || form?.action === "createGate" || form?.action === "unlockGate")}
+    {#if form?.ok && (form?.action === "createSite" || form?.action === "createGate" || form?.action === "unlockGate" || form?.action === "updateCapacity")}
         <div
             class="rounded-lg bg-green-50 border border-green-200 px-4 py-3 text-sm text-green-800"
         >
@@ -95,7 +99,9 @@
                 ? "Site created."
                 : form.action === "createGate"
                   ? "Gate created."
-                  : "Gate unlock command sent."}
+                  : form.action === "updateCapacity"
+                    ? "Capacity updated."
+                    : "Gate unlock command sent."}
         </div>
     {/if}
 
@@ -106,7 +112,7 @@
             <form
                 method="POST"
                 action="?/createSite"
-                class="grid grid-cols-1 md:grid-cols-3 gap-4 items-end"
+                class="grid grid-cols-1 md:grid-cols-4 gap-4 items-end"
             >
                 <div>
                     <label
@@ -136,6 +142,21 @@
                         name="description"
                         bind:value={siteDesc}
                         placeholder="Optional description"
+                        class="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-cyan-500"
+                    />
+                </div>
+                <div>
+                    <label
+                        for="site-total-slots"
+                        class="block text-xs font-medium text-slate-600 mb-1"
+                        >Total slots</label
+                    >
+                    <input
+                        id="site-total-slots"
+                        type="number"
+                        min="0"
+                        name="total_slots"
+                        bind:value={siteTotalSlots}
                         class="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-cyan-500"
                     />
                 </div>
@@ -169,6 +190,9 @@
                         >
                             <div class="font-medium text-sm text-slate-800">
                                 {(site as any).Name}
+                            </div>
+                            <div class="text-xs text-cyan-700 mt-0.5">
+                                Total slots: {(site as any).TotalSlots ?? 0}
                             </div>
                             {#if (site as any).Description}
                                 <div class="text-xs text-slate-500 mt-0.5">
@@ -219,6 +243,41 @@
                             ></i>
                             {showGateForm ? "Cancel" : "Add Gate"}
                         </button>
+                    </div>
+
+                    <div class="px-5 py-4 border-b bg-slate-50">
+                        <form
+                            method="POST"
+                            action="?/updateCapacity"
+                            class="flex flex-col sm:flex-row sm:items-end gap-3"
+                        >
+                            <input
+                                type="hidden"
+                                name="site_id"
+                                value={selectedSiteId}
+                            />
+                            <div>
+                                <label
+                                    for="capacity-slots"
+                                    class="block text-xs font-medium text-slate-600 mb-1"
+                                    >Total slots for this site</label
+                                >
+                                <input
+                                    id="capacity-slots"
+                                    type="number"
+                                    min="0"
+                                    name="total_slots"
+                                    bind:value={capacitySlots}
+                                    class="w-full sm:w-48 rounded-lg border border-slate-300 px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-cyan-500"
+                                />
+                            </div>
+                            <button
+                                type="submit"
+                                class="rounded-lg border border-slate-300 bg-white px-4 py-2 text-sm text-slate-700 hover:bg-slate-100 transition-colors"
+                            >
+                                Update capacity
+                            </button>
+                        </form>
                     </div>
 
                     {#if showGateForm}

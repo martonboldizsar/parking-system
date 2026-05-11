@@ -14,23 +14,57 @@ import (
 
 // SiteService manages parking sites.
 type SiteService interface {
-	CreateSite(ctx context.Context, name, description string) (*domain.Site, error)
-	ListSites(ctx context.Context) ([]*domain.Site, error)
+	CreateSite(ctx context.Context, name, description string, totalSlots int) (*domain.Site, error)
+	ListSites(ctx context.Context, actorID uuid.UUID, actorRole domain.UserRole) ([]*domain.Site, error)
 	GetSite(ctx context.Context, id uuid.UUID) (*domain.Site, error)
+	UpdateCapacity(ctx context.Context, siteID uuid.UUID, totalSlots int) error
+	IsAuthorized(ctx context.Context, actorID, siteID uuid.UUID, actorRole domain.UserRole) (bool, error)
+	GrantAccess(ctx context.Context, actorID, userID, siteID uuid.UUID, actorRole domain.UserRole) error
+	RevokeAccess(ctx context.Context, actorID, userID, siteID uuid.UUID, actorRole domain.UserRole) error
+	ListAuthorizedUserIDs(ctx context.Context, actorID, siteID uuid.UUID, actorRole domain.UserRole) ([]uuid.UUID, error)
+	GetSlotMetrics(ctx context.Context, req SlotMetricsRequest) (*domain.SiteSlotMetrics, error)
 }
 
-type siteService struct{ sites repository.SiteRepository }
+type SlotMetricsRequest struct {
+	SiteID    uuid.UUID
+	From      time.Time
+	Until     time.Time
+	ActorID   uuid.UUID
+	ActorRole domain.UserRole
+}
+
+type siteService struct {
+	sites      repository.SiteRepository
+	siteAccess repository.SiteAuthorizationRepository
+	bookings   repository.BookingRepository
+	sessions   repository.SessionRepository
+}
 
 // NewSiteService returns a new SiteService.
-func NewSiteService(sites repository.SiteRepository) SiteService {
-	return &siteService{sites: sites}
+func NewSiteService(
+	sites repository.SiteRepository,
+	siteAccess repository.SiteAuthorizationRepository,
+	bookings repository.BookingRepository,
+	sessions repository.SessionRepository,
+) SiteService {
+	return &siteService{
+		sites:      sites,
+		siteAccess: siteAccess,
+		bookings:   bookings,
+		sessions:   sessions,
+	}
 }
 
-func (s *siteService) CreateSite(ctx context.Context, name, description string) (*domain.Site, error) {
+func (s *siteService) CreateSite(ctx context.Context, name, description string, totalSlots int) (*domain.Site, error) {
+	if totalSlots < 0 {
+		return nil, fmt.Errorf("%w: total_slots cannot be negative", domain.ErrInvalidInput)
+	}
+
 	site := &domain.Site{
 		ID:          uuid.New(),
 		Name:        name,
 		Description: description,
+		TotalSlots:  totalSlots,
 		CreatedAt:   time.Now().UTC(),
 	}
 	if err := s.sites.Create(ctx, site); err != nil {
@@ -39,12 +73,131 @@ func (s *siteService) CreateSite(ctx context.Context, name, description string) 
 	return site, nil
 }
 
-func (s *siteService) ListSites(ctx context.Context) ([]*domain.Site, error) {
-	return s.sites.List(ctx)
+func (s *siteService) ListSites(ctx context.Context, actorID uuid.UUID, actorRole domain.UserRole) ([]*domain.Site, error) {
+	if actorRole == domain.RoleAdmin {
+		return s.sites.List(ctx)
+	}
+	if actorID == uuid.Nil {
+		return nil, domain.ErrUnauthorized
+	}
+	siteIDs, err := s.siteAccess.ListSiteIDsByUser(ctx, actorID)
+	if err != nil {
+		return nil, err
+	}
+	return s.sites.ListByIDs(ctx, siteIDs)
 }
 
 func (s *siteService) GetSite(ctx context.Context, id uuid.UUID) (*domain.Site, error) {
 	return s.sites.GetByID(ctx, id)
+}
+
+func (s *siteService) UpdateCapacity(ctx context.Context, siteID uuid.UUID, totalSlots int) error {
+	if totalSlots < 0 {
+		return fmt.Errorf("%w: total_slots cannot be negative", domain.ErrInvalidInput)
+	}
+	return s.sites.UpdateTotalSlots(ctx, siteID, totalSlots)
+}
+
+func (s *siteService) IsAuthorized(ctx context.Context, actorID, siteID uuid.UUID, actorRole domain.UserRole) (bool, error) {
+	if actorRole == domain.RoleAdmin {
+		return true, nil
+	}
+	if actorID == uuid.Nil {
+		return false, domain.ErrUnauthorized
+	}
+	return s.siteAccess.IsAuthorized(ctx, actorID, siteID)
+}
+
+func (s *siteService) GrantAccess(ctx context.Context, actorID, userID, siteID uuid.UUID, actorRole domain.UserRole) error {
+	if actorRole != domain.RoleAdmin {
+		return domain.ErrForbidden
+	}
+	if actorID == uuid.Nil {
+		return domain.ErrUnauthorized
+	}
+	if userID == uuid.Nil || siteID == uuid.Nil {
+		return fmt.Errorf("%w: user_id and site_id are required", domain.ErrInvalidInput)
+	}
+	return s.siteAccess.Grant(ctx, userID, siteID)
+}
+
+func (s *siteService) RevokeAccess(ctx context.Context, actorID, userID, siteID uuid.UUID, actorRole domain.UserRole) error {
+	if actorRole != domain.RoleAdmin {
+		return domain.ErrForbidden
+	}
+	if actorID == uuid.Nil {
+		return domain.ErrUnauthorized
+	}
+	if userID == uuid.Nil || siteID == uuid.Nil {
+		return fmt.Errorf("%w: user_id and site_id are required", domain.ErrInvalidInput)
+	}
+	return s.siteAccess.Revoke(ctx, userID, siteID)
+}
+
+func (s *siteService) ListAuthorizedUserIDs(ctx context.Context, actorID, siteID uuid.UUID, actorRole domain.UserRole) ([]uuid.UUID, error) {
+	if actorRole != domain.RoleAdmin {
+		return nil, domain.ErrForbidden
+	}
+	if actorID == uuid.Nil {
+		return nil, domain.ErrUnauthorized
+	}
+	return s.siteAccess.ListUserIDsBySite(ctx, siteID)
+}
+
+func (s *siteService) GetSlotMetrics(ctx context.Context, req SlotMetricsRequest) (*domain.SiteSlotMetrics, error) {
+	authorized, err := s.IsAuthorized(ctx, req.ActorID, req.SiteID, req.ActorRole)
+	if err != nil {
+		return nil, err
+	}
+	if !authorized {
+		return nil, domain.ErrForbidden
+	}
+
+	if !req.Until.After(req.From) {
+		return nil, fmt.Errorf("%w: until must be after from", domain.ErrInvalidInput)
+	}
+
+	site, err := s.sites.GetByID(ctx, req.SiteID)
+	if err != nil {
+		return nil, err
+	}
+
+	occupiedNow, err := s.sessions.CountActiveBySite(ctx, req.SiteID)
+	if err != nil {
+		return nil, err
+	}
+	bookedInWindow, err := s.bookings.CountConfirmedOverlappingSite(ctx, req.SiteID, req.From, req.Until)
+	if err != nil {
+		return nil, err
+	}
+	bookings, err := s.bookings.ListDetailedBySiteWindow(ctx, req.SiteID, req.From, req.Until, 200)
+	if err != nil {
+		return nil, err
+	}
+	activeSessions, err := s.sessions.ListActiveDetailedBySite(ctx, req.SiteID, 200)
+	if err != nil {
+		return nil, err
+	}
+
+	metrics := &domain.SiteSlotMetrics{
+		SiteID:         req.SiteID,
+		WindowFrom:     req.From,
+		WindowUntil:    req.Until,
+		TotalSlots:     site.TotalSlots,
+		OccupiedNow:    occupiedNow,
+		BookedInWindow: bookedInWindow,
+		Bookings:       bookings,
+		ActiveSessions: activeSessions,
+	}
+	if site.TotalSlots > 0 {
+		available := site.TotalSlots - occupiedNow
+		if available < 0 {
+			available = 0
+		}
+		metrics.AvailableNow = available
+	}
+
+	return metrics, nil
 }
 
 // GateService controls physical gates and records actions.

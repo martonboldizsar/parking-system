@@ -11,7 +11,7 @@ export const load = async ({ cookies, url }: Parameters<LayoutServerLoad>[0]) =>
     }
 
     const sitesRes = await authApi(token, '/api/v1/sites');
-    const sites: { ID: string; Name: string; Description: string }[] =
+    const sites: { ID: string; Name: string; Description: string; TotalSlots: number }[] =
         sitesRes.ok ? await sitesRes.json() : [];
 
     return { token, sites };

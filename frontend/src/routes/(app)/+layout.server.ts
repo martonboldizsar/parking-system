@@ -10,7 +10,7 @@ export const load: LayoutServerLoad = async ({ cookies, url }) => {
     }
 
     const sitesRes = await authApi(token, '/api/v1/sites');
-    const sites: { ID: string; Name: string; Description: string }[] =
+    const sites: { ID: string; Name: string; Description: string; TotalSlots: number }[] =
         sitesRes.ok ? await sitesRes.json() : [];
 
     return { token, sites };

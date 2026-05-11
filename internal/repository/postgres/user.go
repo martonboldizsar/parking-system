@@ -62,17 +62,17 @@ func NewSiteRepo(db DBTX) *SiteRepo { return &SiteRepo{db: db} }
 
 func (r *SiteRepo) Create(ctx context.Context, s *domain.Site) error {
 	_, err := r.db.Exec(ctx,
-		"INSERT INTO sites (id,name,description,created_at) VALUES ($1,$2,$3,$4)",
-		s.ID, s.Name, s.Description, s.CreatedAt,
+		"INSERT INTO sites (id,name,description,total_slots,created_at) VALUES ($1,$2,$3,$4,$5)",
+		s.ID, s.Name, s.Description, s.TotalSlots, s.CreatedAt,
 	)
 	return err
 }
 
 func (r *SiteRepo) GetByID(ctx context.Context, id uuid.UUID) (*domain.Site, error) {
 	row := r.db.QueryRow(ctx,
-		"SELECT id,name,description,created_at FROM sites WHERE id=$1", id)
+		"SELECT id,name,description,total_slots,created_at FROM sites WHERE id=$1", id)
 	var s domain.Site
-	err := row.Scan(&s.ID, &s.Name, &s.Description, &s.CreatedAt)
+	err := row.Scan(&s.ID, &s.Name, &s.Description, &s.TotalSlots, &s.CreatedAt)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, domain.ErrNotFound
 	}
@@ -80,7 +80,7 @@ func (r *SiteRepo) GetByID(ctx context.Context, id uuid.UUID) (*domain.Site, err
 }
 
 func (r *SiteRepo) List(ctx context.Context) ([]*domain.Site, error) {
-	rows, err := r.db.Query(ctx, "SELECT id,name,description,created_at FROM sites ORDER BY name")
+	rows, err := r.db.Query(ctx, "SELECT id,name,description,total_slots,created_at FROM sites ORDER BY name")
 	if err != nil {
 		return nil, err
 	}
@@ -88,12 +88,42 @@ func (r *SiteRepo) List(ctx context.Context) ([]*domain.Site, error) {
 	var out []*domain.Site
 	for rows.Next() {
 		var s domain.Site
-		if err := rows.Scan(&s.ID, &s.Name, &s.Description, &s.CreatedAt); err != nil {
+		if err := rows.Scan(&s.ID, &s.Name, &s.Description, &s.TotalSlots, &s.CreatedAt); err != nil {
 			return nil, err
 		}
 		out = append(out, &s)
 	}
 	return out, rows.Err()
+}
+
+func (r *SiteRepo) ListByIDs(ctx context.Context, ids []uuid.UUID) ([]*domain.Site, error) {
+	if len(ids) == 0 {
+		return []*domain.Site{}, nil
+	}
+	rows, err := r.db.Query(ctx, `
+		SELECT id,name,description,total_slots,created_at
+		FROM sites
+		WHERE id = ANY($1)
+		ORDER BY name`, ids)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	var out []*domain.Site
+	for rows.Next() {
+		var s domain.Site
+		if err := rows.Scan(&s.ID, &s.Name, &s.Description, &s.TotalSlots, &s.CreatedAt); err != nil {
+			return nil, err
+		}
+		out = append(out, &s)
+	}
+	return out, rows.Err()
+}
+
+func (r *SiteRepo) UpdateTotalSlots(ctx context.Context, id uuid.UUID, totalSlots int) error {
+	_, err := r.db.Exec(ctx, `UPDATE sites SET total_slots=$1 WHERE id=$2`, totalSlots, id)
+	return err
 }
 
 // ── Vehicle ──────────────────────────────

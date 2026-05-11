@@ -50,6 +50,7 @@ func main() {
 	// Repositories
 	userRepo       := postgres.NewUserRepo(pool)
 	siteRepo       := postgres.NewSiteRepo(pool)
+	siteAccessRepo := postgres.NewSiteAuthorizationRepo(pool)
 	gateRepo       := postgres.NewGateRepo(pool)
 	gateActRepo  := postgres.NewGateActionRepo(pool)
 	vehicleRepo  := postgres.NewVehicleRepo(pool)
@@ -73,9 +74,9 @@ func main() {
 	// Services
 	auditSvc      := service.NewAuditService(auditRepo)
 	authSvc       := service.NewAuthService(userRepo, cfg.JWTSecret, cfg.JWTExpiry)
-	siteSvc       := service.NewSiteService(siteRepo)
+	siteSvc       := service.NewSiteService(siteRepo, siteAccessRepo, bookingRepo, sessionRepo)
 	gateSvc       := service.NewGateService(gateRepo, gateActRepo, provider, auditSvc)
-	bookingSvc    := service.NewBookingService(bookingRepo, auditSvc)
+	bookingSvc    := service.NewBookingService(bookingRepo, vehicleRepo, siteRepo, siteAccessRepo, auditSvc)
 	invitationSvc := service.NewInvitationService(invitationRepo, auditSvc)
 	sessionSvc    := service.NewSessionService(pool, sessionRepo, gateRepo, vehicleRepo, bookingRepo, invitationRepo, auditSvc)
 
