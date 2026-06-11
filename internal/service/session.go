@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 
 	"parking-system/internal/domain"
@@ -40,6 +41,10 @@ type sessionService struct {
 	vehicles    repository.VehicleRepository
 	bookings    repository.BookingRepository
 	invitations repository.InvitationRepository
+	users       repository.UserRepository
+	siteAccess  repository.SiteAuthorizationRepository
+	siteManagers repository.SiteManagerRepository
+	gateControl GateService
 	audit       AuditService
 }
 
@@ -51,6 +56,10 @@ func NewSessionService(
 	vehicles repository.VehicleRepository,
 	bookings repository.BookingRepository,
 	invitations repository.InvitationRepository,
+	users repository.UserRepository,
+	siteAccess repository.SiteAuthorizationRepository,
+	siteManagers repository.SiteManagerRepository,
+	gateControl GateService,
 	audit AuditService,
 ) SessionService {
 	return &sessionService{
@@ -60,6 +69,10 @@ func NewSessionService(
 		vehicles:    vehicles,
 		bookings:    bookings,
 		invitations: invitations,
+		users:       users,
+		siteAccess:  siteAccess,
+		siteManagers: siteManagers,
+		gateControl: gateControl,
 		audit:       audit,
 	}
 }
@@ -185,6 +198,7 @@ func (s *sessionService) HandleLPREvent(ctx context.Context, e event.Event) erro
 	if err != nil {
 		return fmt.Errorf("parse lpr payload: %w", err)
 	}
+	payload.LicensePlate = strings.ToUpper(strings.TrimSpace(payload.LicensePlate))
 
 	vehicle, err := s.vehicles.Upsert(ctx, payload.LicensePlate, nil)
 	if err != nil {
@@ -206,6 +220,45 @@ func (s *sessionService) HandleLPREvent(ctx context.Context, e event.Event) erro
 
 	switch payload.Direction {
 	case "entry":
+		allowed, bookingID, allowReason, err := s.evaluateEntryAccess(ctx, gate.SiteID, vehicle.ID, payload.LicensePlate, now)
+		if err != nil {
+			return err
+		}
+		if !allowed {
+			_ = s.audit.Append(ctx, &domain.AuditEvent{
+				EntityType:   "gate",
+				EntityID:     gateID,
+				EventType:    "gate.entry_denied",
+				ActorType:    domain.ActorUnifi,
+				SourceSystem: e.SourceSystem,
+				Payload: map[string]any{
+					"license_plate": payload.LicensePlate,
+					"event_id":      e.ID,
+					"reason":        allowReason,
+				},
+			})
+			return nil
+		}
+
+		if s.gateControl != nil {
+			if _, err := s.gateControl.UnlockGate(ctx, gateID, uuid.Nil, "auto_lpr_entry_allowed"); err != nil {
+				_ = s.audit.Append(ctx, &domain.AuditEvent{
+					EntityType:   "gate",
+					EntityID:     gateID,
+					EventType:    "gate.unlock_failed",
+					ActorType:    domain.ActorUnifi,
+					SourceSystem: e.SourceSystem,
+					Payload: map[string]any{
+						"license_plate": payload.LicensePlate,
+						"event_id":      e.ID,
+						"reason":        "auto_lpr_entry_allowed",
+						"error":         err.Error(),
+					},
+				})
+				return fmt.Errorf("auto unlock gate: %w", err)
+			}
+		}
+
 		// Check for an existing active session — if found, it's a duplicate entry; skip.
 		active, err := s.sessions.GetActiveByVehicle(ctx, vehicle.ID)
 		if err != nil && !errors.Is(err, domain.ErrNotFound) {
@@ -213,11 +266,6 @@ func (s *sessionService) HandleLPREvent(ctx context.Context, e event.Event) erro
 		}
 		if active != nil {
 			return nil
-		}
-
-		var bookingID *uuid.UUID
-		if booking, err := s.bookings.FindActiveForVehicle(ctx, vehicle.ID, now); err == nil && booking != nil {
-			bookingID = &booking.ID
 		}
 
 		sess := &domain.ParkingSession{
@@ -274,4 +322,45 @@ func (s *sessionService) HandleLPREvent(ctx context.Context, e event.Event) erro
 	}
 
 	return nil
+}
+
+func (s *sessionService) evaluateEntryAccess(ctx context.Context, siteID, vehicleID uuid.UUID, plate string, at time.Time) (bool, *uuid.UUID, string, error) {
+	if booking, err := s.bookings.FindActiveForVehicle(ctx, vehicleID, at); err != nil {
+		return false, nil, "booking_lookup_error", err
+	} else if booking != nil {
+		return true, &booking.ID, "active_booking", nil
+	}
+
+	if inv, err := s.invitations.FindValidByPlate(ctx, &siteID, plate, at); err != nil {
+		return false, nil, "invitation_lookup_error", err
+	} else if inv != nil {
+		return true, nil, "valid_invitation", nil
+	}
+
+	vehicle, err := s.vehicles.GetByID(ctx, vehicleID)
+	if err != nil {
+		return false, nil, "vehicle_lookup_error", err
+	}
+	if vehicle.OwnerID == nil {
+		return false, nil, "plate_not_registered", nil
+	}
+
+	ownerID := *vehicle.OwnerID
+	if u, err := s.users.GetByID(ctx, ownerID); err == nil && u != nil && u.Role == domain.RoleAdmin {
+		return true, nil, "owner_admin", nil
+	}
+
+	if ok, err := s.siteAccess.IsAuthorized(ctx, ownerID, siteID); err != nil {
+		return false, nil, "authorization_lookup_error", err
+	} else if ok {
+		return true, nil, "owner_site_authorized", nil
+	}
+
+	if ok, err := s.siteManagers.CheckByUserAndSite(ctx, ownerID, siteID); err != nil {
+		return false, nil, "site_manager_lookup_error", err
+	} else if ok {
+		return true, nil, "owner_site_manager", nil
+	}
+
+	return false, nil, "owner_not_authorized_for_site", nil
 }

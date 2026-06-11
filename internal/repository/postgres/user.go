@@ -126,6 +126,52 @@ func (r *SiteRepo) UpdateTotalSlots(ctx context.Context, id uuid.UUID, totalSlot
 	return err
 }
 
+func (r *SiteRepo) GetUnifiConfig(ctx context.Context, siteID uuid.UUID) (*domain.SiteUnifiConfig, error) {
+	row := r.db.QueryRow(ctx, `
+		SELECT id, unifi_url, unifi_api_token, unifi_api_base_url, unifi_ws_url, unifi_unlock_url_template
+		FROM sites
+		WHERE id=$1`, siteID)
+
+	var cfg domain.SiteUnifiConfig
+	if err := row.Scan(
+		&cfg.SiteID,
+		&cfg.UnifiURL,
+		&cfg.UnifiAPIToken,
+		&cfg.UnifiAPIBaseURL,
+		&cfg.UnifiWSURL,
+		&cfg.UnifiUnlockURLTemplate,
+	); errors.Is(err, pgx.ErrNoRows) {
+		return nil, domain.ErrNotFound
+	} else if err != nil {
+		return nil, err
+	}
+
+	return &cfg, nil
+}
+
+func (r *SiteRepo) UpsertUnifiConfig(ctx context.Context, cfg *domain.SiteUnifiConfig) error {
+	if cfg == nil {
+		return nil
+	}
+
+	_, err := r.db.Exec(ctx, `
+		UPDATE sites
+		SET unifi_url=$1,
+		    unifi_api_token=$2,
+		    unifi_api_base_url=$3,
+		    unifi_ws_url=$4,
+		    unifi_unlock_url_template=$5
+		WHERE id=$6`,
+		cfg.UnifiURL,
+		cfg.UnifiAPIToken,
+		cfg.UnifiAPIBaseURL,
+		cfg.UnifiWSURL,
+		cfg.UnifiUnlockURLTemplate,
+		cfg.SiteID,
+	)
+	return err
+}
+
 // ── Vehicle ──────────────────────────────
 
 type VehicleRepo struct{ db DBTX }
@@ -150,6 +196,25 @@ func (r *VehicleRepo) GetByPlate(ctx context.Context, plate string) (*domain.Veh
 	row := r.db.QueryRow(ctx,
 		"SELECT id,license_plate,owner_id,created_at FROM vehicles WHERE license_plate=$1", plate)
 	return scanVehicle(row)
+}
+
+func (r *VehicleRepo) ListByOwner(ctx context.Context, ownerID uuid.UUID) ([]*domain.Vehicle, error) {
+	rows, err := r.db.Query(ctx,
+		"SELECT id,license_plate,owner_id,created_at FROM vehicles WHERE owner_id=$1 ORDER BY created_at DESC", ownerID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	out := make([]*domain.Vehicle, 0)
+	for rows.Next() {
+		v, err := scanVehicle(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, v)
+	}
+	return out, rows.Err()
 }
 
 func (r *VehicleRepo) Upsert(ctx context.Context, plate string, ownerID *uuid.UUID) (*domain.Vehicle, error) {

@@ -58,12 +58,24 @@ export const actions = {
         const license_plate = String(fd.get('license_plate') ?? '');
         const visitor_name = String(fd.get('visitor_name') ?? '').trim();
         const visitor_email = String(fd.get('visitor_email') ?? '').trim();
-        const valid_from = String(fd.get('valid_from') ?? '');
-        const valid_until = String(fd.get('valid_until') ?? '');
+        const valid_from_input = String(fd.get('valid_from') ?? '');
+        const valid_until_input = String(fd.get('valid_until') ?? '');
 
-        if (!site_id || !license_plate || !visitor_email || !valid_from || !valid_until) {
+        if (!site_id || !license_plate || !visitor_email || !valid_from_input || !valid_until_input) {
             return fail(400, { error: 'All fields are required' });
         }
+
+        const validFromDate = new Date(valid_from_input);
+        const validUntilDate = new Date(valid_until_input);
+        if (Number.isNaN(validFromDate.getTime()) || Number.isNaN(validUntilDate.getTime())) {
+            return fail(400, { error: 'Invalid date/time value' });
+        }
+        if (validUntilDate <= validFromDate) {
+            return fail(400, { error: 'Valid until must be after valid from' });
+        }
+
+        const valid_from = validFromDate.toISOString();
+        const valid_until = validUntilDate.toISOString();
 
         const res = await authApi(token, '/api/v1/invitations', {
             method: 'POST',

@@ -27,6 +27,10 @@
 	"/logout": [
 		"src/routes/logout/+server.ts"
 	],
+	"/(app)/lpr": [
+		"src/routes/(app)/lpr/+page.server.ts",
+		"src/routes/(app)/+layout.server.ts"
+	],
 	"/(app)/mysites": [
 		"src/routes/(app)/mysites/+page.server.ts",
 		"src/routes/(app)/+layout.server.ts"

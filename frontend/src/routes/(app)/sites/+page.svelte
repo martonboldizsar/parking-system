@@ -11,6 +11,7 @@
     let { data, form } = $props();
     const isAdmin = $derived((data as any).role === "admin");
     const isSiteManager = $derived((data as any).role === "site_manager");
+    const canCreateGate = $derived(isAdmin || isSiteManager);
     const canSimulateLpr = $derived(
         (data as any).role === "admin" || (data as any).role === "operator",
     );
@@ -38,10 +39,24 @@
     let selectedSiteId = $state("");
     let capacitySlots = $state(0);
 
+    // Per-site UniFi config (admin)
+    let unifiUrl = $state("");
+    let unifiApiBaseUrl = $state("");
+    let unifiWsUrl = $state("");
+    let unifiUnlockUrlTemplate = $state("");
+    let unifiApiToken = $state("");
+
     $effect(() => {
         selectedSiteId = data.selectedSiteId ?? "";
         const selected = data.sites.find((s: any) => s.ID === selectedSiteId);
         capacitySlots = Number(selected?.TotalSlots ?? 0);
+
+        const cfg = (data as any).siteUnifiConfig ?? {};
+        unifiUrl = String(cfg.unifi_url ?? "");
+        unifiApiBaseUrl = String(cfg.unifi_api_base_url ?? "");
+        unifiWsUrl = String(cfg.unifi_ws_url ?? "");
+        unifiUnlockUrlTemplate = String(cfg.unifi_unlock_url_template ?? "");
+        unifiApiToken = "";
     });
 
     function switchSite(id: string) {
@@ -172,7 +187,7 @@
             for the result.
         </div>
     {/if}
-    {#if form?.ok && (form?.action === "createSite" || form?.action === "createGate" || form?.action === "unlockGate" || form?.action === "updateCapacity")}
+    {#if form?.ok && (form?.action === "createSite" || form?.action === "createGate" || form?.action === "unlockGate" || form?.action === "updateCapacity" || form?.action === "updateSiteUnifiConfig")}
         <div
             class="rounded-lg bg-green-50 border border-green-200 px-4 py-3 text-sm text-green-800"
         >
@@ -181,9 +196,11 @@
                 ? "Site created."
                 : form.action === "createGate"
                   ? "Gate created."
-                  : form.action === "updateCapacity"
-                    ? "Capacity updated."
-                    : "Gate unlock command sent."}
+                  : form.action === "updateSiteUnifiConfig"
+                    ? "UniFi config updated."
+                    : form.action === "updateCapacity"
+                      ? "Capacity updated."
+                      : "Gate unlock command sent."}
         </div>
     {/if}
 
@@ -316,7 +333,7 @@
                                 )?.Name ?? ""}
                             </span>
                         </h2>
-                        {#if isSiteManager}
+                        {#if canCreateGate}
                             <button
                                 onclick={() => (showGateForm = !showGateForm)}
                                 class="flex items-center gap-1 rounded-lg border px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50 transition-colors"
@@ -366,9 +383,121 @@
                                 </button>
                             </form>
                         </div>
+
+                        <div class="px-5 py-4 border-b bg-white">
+                            <h3
+                                class="text-sm font-semibold text-slate-800 mb-3"
+                            >
+                                Site UniFi Configuration
+                            </h3>
+                            <form
+                                method="POST"
+                                action="?/updateSiteUnifiConfig"
+                                class="grid grid-cols-1 md:grid-cols-2 gap-3"
+                            >
+                                <input
+                                    type="hidden"
+                                    name="site_id"
+                                    value={selectedSiteId}
+                                />
+
+                                <div>
+                                    <label
+                                        for="unifi-url"
+                                        class="block text-xs font-medium text-slate-600 mb-1"
+                                        >UniFi URL</label
+                                    >
+                                    <input
+                                        id="unifi-url"
+                                        type="text"
+                                        name="unifi_url"
+                                        bind:value={unifiUrl}
+                                        placeholder="https://192.168.7.1:12445"
+                                        class="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-cyan-500"
+                                    />
+                                </div>
+
+                                <div>
+                                    <label
+                                        for="unifi-api-base-url"
+                                        class="block text-xs font-medium text-slate-600 mb-1"
+                                        >UniFi API Base URL</label
+                                    >
+                                    <input
+                                        id="unifi-api-base-url"
+                                        type="text"
+                                        name="unifi_api_base_url"
+                                        bind:value={unifiApiBaseUrl}
+                                        placeholder="https://192.168.7.1:12445/api/v1/developer"
+                                        class="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-cyan-500"
+                                    />
+                                </div>
+
+                                <div>
+                                    <label
+                                        for="unifi-ws-url"
+                                        class="block text-xs font-medium text-slate-600 mb-1"
+                                        >UniFi WS URL</label
+                                    >
+                                    <input
+                                        id="unifi-ws-url"
+                                        type="text"
+                                        name="unifi_ws_url"
+                                        bind:value={unifiWsUrl}
+                                        placeholder="wss://192.168.7.1:12445/api/v1/developer/devices/notifications"
+                                        class="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-cyan-500"
+                                    />
+                                </div>
+
+                                <div>
+                                    <label
+                                        for="unifi-unlock-url-template"
+                                        class="block text-xs font-medium text-slate-600 mb-1"
+                                        >UniFi Unlock URL Template</label
+                                    >
+                                    <input
+                                        id="unifi-unlock-url-template"
+                                        type="text"
+                                        name="unifi_unlock_url_template"
+                                        bind:value={unifiUnlockUrlTemplate}
+                                        placeholder="https://192.168.7.1:12445/api/v1/developer/doors/%s/unlock"
+                                        class="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-cyan-500"
+                                    />
+                                </div>
+
+                                <div class="md:col-span-2">
+                                    <label
+                                        for="unifi-api-token"
+                                        class="block text-xs font-medium text-slate-600 mb-1"
+                                        >UniFi API Token</label
+                                    >
+                                    <input
+                                        id="unifi-api-token"
+                                        type="password"
+                                        name="unifi_api_token"
+                                        bind:value={unifiApiToken}
+                                        placeholder="Leave blank to keep existing token"
+                                        class="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-cyan-500"
+                                    />
+                                    <p class="mt-1 text-xs text-slate-500">
+                                        Token is stored server-side. Leave blank
+                                        to keep the current token.
+                                    </p>
+                                </div>
+
+                                <div class="md:col-span-2">
+                                    <button
+                                        type="submit"
+                                        class="rounded-lg border border-slate-300 bg-white px-4 py-2 text-sm text-slate-700 hover:bg-slate-100 transition-colors"
+                                    >
+                                        Save UniFi Configuration
+                                    </button>
+                                </div>
+                            </form>
+                        </div>
                     {/if}
 
-                    {#if isSiteManager && showGateForm}
+                    {#if canCreateGate && showGateForm}
                         <div class="px-5 py-4 border-b bg-slate-50">
                             <form
                                 method="POST"

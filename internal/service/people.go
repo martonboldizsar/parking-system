@@ -2,6 +2,7 @@ package service
 
 import (
 	"context"
+	"fmt"
 	"strings"
 	"time"
 
@@ -21,6 +22,7 @@ const (
 type PeopleService interface {
 	ListPeople(ctx context.Context, req PeopleFilter) ([]*PersonRecord, error)
 	UpdateUserVehiclePlate(ctx context.Context, req UpdateUserVehiclePlateRequest) (*domain.Vehicle, error)
+	CreateUserVehicle(ctx context.Context, req CreateUserVehicleRequest) (*domain.Vehicle, error)
 }
 
 type PeopleFilter struct {
@@ -56,6 +58,13 @@ type UpdateUserVehiclePlateRequest struct {
 	LicensePlate  string
 	ActorID       uuid.UUID
 	ActorRole     domain.UserRole
+}
+
+type CreateUserVehicleRequest struct {
+	UserID       uuid.UUID
+	LicensePlate string
+	ActorID      uuid.UUID
+	ActorRole    domain.UserRole
 }
 
 type peopleService struct {
@@ -135,6 +144,64 @@ func (s *peopleService) UpdateUserVehiclePlate(ctx context.Context, req UpdateUs
 	return updated, nil
 }
 
+func (s *peopleService) CreateUserVehicle(ctx context.Context, req CreateUserVehicleRequest) (*domain.Vehicle, error) {
+	if req.ActorID == uuid.Nil {
+		return nil, domain.ErrUnauthorized
+	}
+	if req.UserID == uuid.Nil {
+		return nil, fmt.Errorf("%w: user_id is required", domain.ErrInvalidInput)
+	}
+
+	plate := strings.ToUpper(strings.TrimSpace(req.LicensePlate))
+	if plate == "" {
+		return nil, fmt.Errorf("%w: license_plate is required", domain.ErrInvalidInput)
+	}
+
+	if _, err := s.users.GetByID(ctx, req.UserID); err != nil {
+		return nil, err
+	}
+
+	switch req.ActorRole {
+	case domain.RoleAdmin:
+		// allowed
+	case domain.RoleUser:
+		if req.UserID != req.ActorID {
+			return nil, domain.ErrForbidden
+		}
+	case domain.RoleSiteManager:
+		managerSiteIDs, err := s.siteManagers.ListSiteIDsByManager(ctx, req.ActorID)
+		if err != nil {
+			return nil, err
+		}
+		ownerSiteIDs, err := s.siteAccess.ListSiteIDsByUser(ctx, req.UserID)
+		if err != nil {
+			return nil, err
+		}
+		if !hasSiteIntersection(managerSiteIDs, ownerSiteIDs) {
+			return nil, domain.ErrForbidden
+		}
+	default:
+		return nil, domain.ErrForbidden
+	}
+
+	ownerID := req.UserID
+	vehicle := &domain.Vehicle{
+		ID:           uuid.New(),
+		LicensePlate: plate,
+		OwnerID:      &ownerID,
+		CreatedAt:    time.Now().UTC(),
+	}
+
+	if err := s.vehicles.Create(ctx, vehicle); err != nil {
+		if strings.Contains(strings.ToLower(err.Error()), "duplicate key") {
+			return nil, domain.ErrConflict
+		}
+		return nil, err
+	}
+
+	return vehicle, nil
+}
+
 func (s *peopleService) ListPeople(ctx context.Context, req PeopleFilter) ([]*PersonRecord, error) {
 	if req.ActorRole != domain.RoleAdmin && req.ActorRole != domain.RoleSiteManager {
 		return nil, domain.ErrForbidden
@@ -172,6 +239,7 @@ func (s *peopleService) ListPeople(ctx context.Context, req PeopleFilter) ([]*Pe
 	invitationCache := map[uuid.UUID]*domain.Invitation{}
 
 	out := make([]*PersonRecord, 0, len(sessions))
+	seenUserVehicle := map[string]struct{}{}
 	for _, sess := range sessions {
 		if _, ok := req.AuthorizedSet[sess.SiteID]; !ok {
 			continue
@@ -216,6 +284,7 @@ func (s *peopleService) ListPeople(ctx context.Context, req PeopleFilter) ([]*Pe
 				rec.UserID = &u.ID
 				rec.Name = u.Name
 				rec.Email = u.Email
+				seenUserVehicle[u.ID.String()+"|"+sess.VehicleID.String()] = struct{}{}
 			}
 		}
 
@@ -242,6 +311,104 @@ func (s *peopleService) ListPeople(ctx context.Context, req PeopleFilter) ([]*Pe
 		}
 
 		out = append(out, rec)
+	}
+
+	includeRegisteredUsers := req.Status == nil && req.From == nil && req.Until == nil
+	if includeRegisteredUsers {
+		users, err := s.users.List(ctx)
+		if err != nil {
+			return nil, err
+		}
+
+		for _, u := range users {
+			allowed := req.ActorRole == domain.RoleAdmin
+			if !allowed {
+				if req.SiteID != nil {
+					if _, ok := req.AuthorizedSet[*req.SiteID]; ok {
+						if ids, idErr := s.siteAccess.ListSiteIDsByUser(ctx, u.ID); idErr == nil {
+							for _, id := range ids {
+								if id == *req.SiteID {
+									allowed = true
+									break
+								}
+							}
+						}
+						if !allowed {
+							if ids, idErr := s.siteManagers.ListSiteIDsByManager(ctx, u.ID); idErr == nil {
+								for _, id := range ids {
+									if id == *req.SiteID {
+										allowed = true
+										break
+									}
+								}
+							}
+						}
+					}
+				} else {
+					if ids, idErr := s.siteAccess.ListSiteIDsByUser(ctx, u.ID); idErr == nil {
+						for _, id := range ids {
+							if _, ok := req.AuthorizedSet[id]; ok {
+								allowed = true
+								break
+							}
+						}
+					}
+					if !allowed {
+						if ids, idErr := s.siteManagers.ListSiteIDsByManager(ctx, u.ID); idErr == nil {
+							for _, id := range ids {
+								if _, ok := req.AuthorizedSet[id]; ok {
+									allowed = true
+									break
+								}
+							}
+						}
+					}
+				}
+			}
+
+			if !allowed {
+				continue
+			}
+
+			if nameNeedle != "" &&
+				!strings.Contains(strings.ToLower(u.Name), nameNeedle) &&
+				!strings.Contains(strings.ToLower(u.Email), nameNeedle) {
+				continue
+			}
+
+			vehicles, err := s.vehicles.ListByOwner(ctx, u.ID)
+			if err != nil {
+				return nil, err
+			}
+			for _, v := range vehicles {
+				if v == nil {
+					continue
+				}
+				if plateNeedle != "" && !strings.Contains(strings.ToLower(v.LicensePlate), plateNeedle) {
+					continue
+				}
+
+				key := u.ID.String() + "|" + v.ID.String()
+				if _, exists := seenUserVehicle[key]; exists {
+					continue
+				}
+
+				out = append(out, &PersonRecord{
+					SessionID:     uuid.Nil,
+					SiteID:        uuid.Nil,
+					VehicleID:     v.ID,
+					UserID:        &u.ID,
+					Type:          PersonTypeUser,
+					Name:          u.Name,
+					Email:         u.Email,
+					LicensePlate:  v.LicensePlate,
+					EntryAt:       time.Time{},
+					ExitAt:        nil,
+					SessionStatus: domain.SessionStatus("registered"),
+					SessionSource: "",
+				})
+			}
+		}
 	}
 
 	return out, nil

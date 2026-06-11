@@ -84,6 +84,8 @@ type SiteRepository interface {
 	List(ctx context.Context) ([]*domain.Site, error)
 	ListByIDs(ctx context.Context, ids []uuid.UUID) ([]*domain.Site, error)
 	UpdateTotalSlots(ctx context.Context, id uuid.UUID, totalSlots int) error
+	GetUnifiConfig(ctx context.Context, siteID uuid.UUID) (*domain.SiteUnifiConfig, error)
+	UpsertUnifiConfig(ctx context.Context, cfg *domain.SiteUnifiConfig) error
 }
 
 // SiteAuthorizationRepository stores user-to-site booking permissions.
@@ -124,6 +126,7 @@ type VehicleRepository interface {
 	Create(ctx context.Context, v *domain.Vehicle) error
 	GetByID(ctx context.Context, id uuid.UUID) (*domain.Vehicle, error)
 	GetByPlate(ctx context.Context, plate string) (*domain.Vehicle, error)
+	ListByOwner(ctx context.Context, ownerID uuid.UUID) ([]*domain.Vehicle, error)
 	// Upsert returns the existing vehicle or creates it; used during LPR ingestion.
 	Upsert(ctx context.Context, plate string, ownerID *uuid.UUID) (*domain.Vehicle, error)
 	UpdateLicensePlate(ctx context.Context, id uuid.UUID, plate string) (*domain.Vehicle, error)

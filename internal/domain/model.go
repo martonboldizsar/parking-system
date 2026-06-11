@@ -41,6 +41,17 @@ type Site struct {
 	CreatedAt   time.Time
 }
 
+// SiteUnifiConfig stores controller-level UniFi connectivity for a site.
+// APIToken is stored server-side and must never be returned to non-admin users.
+type SiteUnifiConfig struct {
+	SiteID                uuid.UUID
+	UnifiURL              string
+	UnifiAPIToken         string
+	UnifiAPIBaseURL       string
+	UnifiWSURL            string
+	UnifiUnlockURLTemplate string
+}
+
 // SiteSlotBooking provides booking-level details for slot planning views.
 type SiteSlotBooking struct {
 	BookingID    uuid.UUID

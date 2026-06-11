@@ -98,6 +98,9 @@ func (m *testVehicleRepo) GetByID(ctx context.Context, id uuid.UUID) (*domain.Ve
 func (m *testVehicleRepo) GetByPlate(ctx context.Context, plate string) (*domain.Vehicle, error) {
 	return nil, domain.ErrNotFound
 }
+func (m *testVehicleRepo) ListByOwner(ctx context.Context, ownerID uuid.UUID) ([]*domain.Vehicle, error) {
+	return nil, nil
+}
 func (m *testVehicleRepo) Upsert(ctx context.Context, plate string, ownerID *uuid.UUID) (*domain.Vehicle, error) {
 	if m.upsertFn != nil {
 		return m.upsertFn(ctx, plate, ownerID)
@@ -124,6 +127,12 @@ func (m *testSiteRepo) ListByIDs(ctx context.Context, ids []uuid.UUID) ([]*domai
 	return nil, nil
 }
 func (m *testSiteRepo) UpdateTotalSlots(ctx context.Context, id uuid.UUID, totalSlots int) error {
+	return nil
+}
+func (m *testSiteRepo) GetUnifiConfig(ctx context.Context, siteID uuid.UUID) (*domain.SiteUnifiConfig, error) {
+	return &domain.SiteUnifiConfig{SiteID: siteID}, nil
+}
+func (m *testSiteRepo) UpsertUnifiConfig(ctx context.Context, cfg *domain.SiteUnifiConfig) error {
 	return nil
 }
 

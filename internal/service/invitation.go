@@ -5,6 +5,7 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"fmt"
+	"strings"
 	"time"
 
 	"parking-system/internal/domain"
@@ -72,7 +73,7 @@ func (s *invitationService) CreateInvitation(ctx context.Context, req CreateInvi
 		InviterID:    req.ActorID,
 		VisitorName:  req.VisitorName,
 		VisitorEmail: req.VisitorEmail,
-		LicensePlate: req.LicensePlate,
+		LicensePlate: strings.ToUpper(strings.TrimSpace(req.LicensePlate)),
 		SiteID:       req.SiteID,
 		Token:        tok,
 		Status:       domain.InvitationPending,
@@ -187,7 +188,8 @@ func (s *invitationService) ListInvitations(ctx context.Context, f repository.In
 }
 
 func (s *invitationService) ValidatePlate(ctx context.Context, plate string) (*domain.Invitation, error) {
-	inv, err := s.invitations.FindValidByPlate(ctx, nil, plate, time.Now().UTC())
+	normalizedPlate := strings.ToUpper(strings.TrimSpace(plate))
+	inv, err := s.invitations.FindValidByPlate(ctx, nil, normalizedPlate, time.Now().UTC())
 	if err != nil {
 		return nil, err
 	}

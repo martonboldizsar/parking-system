@@ -68,6 +68,11 @@
                 label: "Audit Log",
                 icon: "ri-history-line",
             });
+            items.push({
+                href: "/lpr",
+                label: "LPR Monitor",
+                icon: "ri-radar-line",
+            });
         }
 
         return items;

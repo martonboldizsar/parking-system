@@ -246,3 +246,9 @@ func (m *testSiteRepoForListByIDs) ListByIDs(ctx context.Context, ids []uuid.UUI
 func (m *testSiteRepoForListByIDs) UpdateTotalSlots(ctx context.Context, id uuid.UUID, totalSlots int) error {
 	return nil
 }
+func (m *testSiteRepoForListByIDs) GetUnifiConfig(ctx context.Context, siteID uuid.UUID) (*domain.SiteUnifiConfig, error) {
+	return &domain.SiteUnifiConfig{SiteID: siteID}, nil
+}
+func (m *testSiteRepoForListByIDs) UpsertUnifiConfig(ctx context.Context, cfg *domain.SiteUnifiConfig) error {
+	return nil
+}

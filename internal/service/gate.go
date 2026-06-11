@@ -3,11 +3,13 @@ package service
 import (
 	"context"
 	"fmt"
+	"log/slog"
 	"time"
 
 	"parking-system/internal/domain"
 	"parking-system/internal/repository"
 	"parking-system/internal/unifi"
+	"parking-system/internal/unifi/native"
 
 	"github.com/google/uuid"
 )
@@ -18,6 +20,8 @@ type SiteService interface {
 	ListSites(ctx context.Context, actorID uuid.UUID, actorRole domain.UserRole) ([]*domain.Site, error)
 	GetSite(ctx context.Context, id uuid.UUID) (*domain.Site, error)
 	UpdateCapacity(ctx context.Context, siteID uuid.UUID, totalSlots int) error
+	GetUnifiConfig(ctx context.Context, actorID, siteID uuid.UUID, actorRole domain.UserRole) (*domain.SiteUnifiConfig, error)
+	UpdateUnifiConfig(ctx context.Context, actorID uuid.UUID, actorRole domain.UserRole, cfg *domain.SiteUnifiConfig) error
 	IsAuthorized(ctx context.Context, actorID, siteID uuid.UUID, actorRole domain.UserRole) (bool, error)
 	GrantAccess(ctx context.Context, actorID, userID, siteID uuid.UUID, actorRole domain.UserRole) error
 	RevokeAccess(ctx context.Context, actorID, userID, siteID uuid.UUID, actorRole domain.UserRole) error
@@ -115,6 +119,38 @@ func (s *siteService) UpdateCapacity(ctx context.Context, siteID uuid.UUID, tota
 		return fmt.Errorf("%w: total_slots cannot be negative", domain.ErrInvalidInput)
 	}
 	return s.sites.UpdateTotalSlots(ctx, siteID, totalSlots)
+}
+
+func (s *siteService) GetUnifiConfig(ctx context.Context, actorID, siteID uuid.UUID, actorRole domain.UserRole) (*domain.SiteUnifiConfig, error) {
+	if actorRole != domain.RoleAdmin {
+		return nil, domain.ErrForbidden
+	}
+	if actorID == uuid.Nil {
+		return nil, domain.ErrUnauthorized
+	}
+	return s.sites.GetUnifiConfig(ctx, siteID)
+}
+
+func (s *siteService) UpdateUnifiConfig(ctx context.Context, actorID uuid.UUID, actorRole domain.UserRole, cfg *domain.SiteUnifiConfig) error {
+	if actorRole != domain.RoleAdmin {
+		return domain.ErrForbidden
+	}
+	if actorID == uuid.Nil {
+		return domain.ErrUnauthorized
+	}
+	if cfg == nil || cfg.SiteID == uuid.Nil {
+		return fmt.Errorf("%w: site_id is required", domain.ErrInvalidInput)
+	}
+
+	existing, err := s.sites.GetUnifiConfig(ctx, cfg.SiteID)
+	if err != nil {
+		return err
+	}
+	if cfg.UnifiAPIToken == "" {
+		cfg.UnifiAPIToken = existing.UnifiAPIToken
+	}
+
+	return s.sites.UpsertUnifiConfig(ctx, cfg)
 }
 
 func (s *siteService) IsAuthorized(ctx context.Context, actorID, siteID uuid.UUID, actorRole domain.UserRole) (bool, error) {
@@ -242,23 +278,29 @@ type GateService interface {
 
 type gateService struct {
 	gates       repository.GateRepository
+	sites       repository.SiteRepository
 	gateActions repository.GateActionRepository
 	provider    unifi.AccessProvider
 	audit       AuditService
+	log         *slog.Logger
 }
 
 // NewGateService returns a new GateService.
 func NewGateService(
 	gates repository.GateRepository,
 	gateActions repository.GateActionRepository,
+	sites repository.SiteRepository,
 	provider unifi.AccessProvider,
 	audit AuditService,
+	log *slog.Logger,
 ) GateService {
 	return &gateService{
 		gates:       gates,
+		sites:       sites,
 		gateActions: gateActions,
 		provider:    provider,
 		audit:       audit,
+		log:         log,
 	}
 }
 
@@ -286,8 +328,22 @@ func (s *gateService) UnlockGate(ctx context.Context, gateID, operatorID uuid.UU
 		return nil, fmt.Errorf("create gate action: %w", err)
 	}
 
+	provider := s.provider
+	if cfg, err := s.sites.GetUnifiConfig(ctx, gate.SiteID); err == nil {
+		if cfg.UnifiURL != "" && cfg.UnifiAPIToken != "" {
+			provider = native.New(cfg.UnifiURL, cfg.UnifiAPIToken, native.Options{
+				APIBaseURL:        cfg.UnifiAPIBaseURL,
+				WebsocketURL:      cfg.UnifiWSURL,
+				UnlockURLTemplate: cfg.UnifiUnlockURLTemplate,
+			}, s.log)
+		}
+	} else if s.log != nil {
+		s.log.Warn("gate unlock: failed to load site UniFi config, falling back to default provider",
+			"site_id", gate.SiteID, "error", err)
+	}
+
 	// Attempt to unlock via provider.
-	if err := s.provider.UnlockDoor(ctx, gate.UnifiDoorID); err != nil {
+	if err := provider.UnlockDoor(ctx, gate.UnifiDoorID); err != nil {
 		action.Status = domain.GateActionFailed
 		action.LastError = err.Error()
 		action.AttemptCount++

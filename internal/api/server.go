@@ -65,6 +65,8 @@ func NewRouter(cfg *config.Config, svc Services, log *slog.Logger) http.Handler 
 		r.Get("/api/v1/sites/{id}", getSiteHandler(svc.Sites))
 		r.Get("/api/v1/sites/{id}/slot-metrics", getSiteSlotMetricsHandler(svc.Sites))
 		r.Put("/api/v1/sites/{id}/capacity", updateSiteCapacityHandler(svc.Sites))
+		r.Get("/api/v1/sites/{id}/unifi-config", getSiteUnifiConfigHandler(svc.Sites))
+		r.Put("/api/v1/sites/{id}/unifi-config", updateSiteUnifiConfigHandler(svc.Sites))
 		r.Get("/api/v1/sites/{id}/authorizations", listSiteAuthorizationsHandler(svc.Sites))
 		r.Post("/api/v1/sites/{id}/authorizations", grantSiteAuthorizationHandler(svc.Sites))
 		r.Delete("/api/v1/sites/{id}/authorizations/{user_id}", revokeSiteAuthorizationHandler(svc.Sites))
@@ -75,6 +77,7 @@ func NewRouter(cfg *config.Config, svc Services, log *slog.Logger) http.Handler 
 		r.Get("/api/v1/sessions/{id}", getSessionHandler(svc.Sessions))
 		r.Patch("/api/v1/sessions/{id}/end", endSessionHandler(svc.Sessions))
 		r.Get("/api/v1/people", listPeopleHandler(svc.People, svc.Sites))
+		r.Post("/api/v1/people/users/{user_id}/vehicles", createUserVehicleHandler(svc.People))
 		r.Patch("/api/v1/people/vehicles/{vehicle_id}/license-plate", updateUserVehiclePlateHandler(svc.People))
 
 		// Bookings
@@ -462,6 +465,71 @@ func updateSiteCapacityHandler(sites service.SiteService) http.HandlerFunc {
 	}
 }
 
+func getSiteUnifiConfigHandler(sites service.SiteService) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		siteID, err := parseUUID(chi.URLParam(r, "id"))
+		if err != nil {
+			writeError(w, http.StatusBadRequest, "invalid id")
+			return
+		}
+
+		cfg, err := sites.GetUnifiConfig(r.Context(), actorID(r), siteID, actorRole(r))
+		if err != nil {
+			writeError(w, httpStatusForError(err), err.Error())
+			return
+		}
+
+		writeJSON(w, http.StatusOK, map[string]any{
+			"site_id":                  cfg.SiteID,
+			"unifi_url":                cfg.UnifiURL,
+			"unifi_api_base_url":       cfg.UnifiAPIBaseURL,
+			"unifi_ws_url":             cfg.UnifiWSURL,
+			"unifi_unlock_url_template": cfg.UnifiUnlockURLTemplate,
+			"unifi_api_token_set":      cfg.UnifiAPIToken != "",
+		})
+	}
+}
+
+func updateSiteUnifiConfigHandler(sites service.SiteService) http.HandlerFunc {
+	type request struct {
+		UnifiURL               string `json:"unifi_url"`
+		UnifiAPIToken          string `json:"unifi_api_token"`
+		UnifiAPIBaseURL        string `json:"unifi_api_base_url"`
+		UnifiWSURL             string `json:"unifi_ws_url"`
+		UnifiUnlockURLTemplate string `json:"unifi_unlock_url_template"`
+	}
+
+	return func(w http.ResponseWriter, r *http.Request) {
+		siteID, err := parseUUID(chi.URLParam(r, "id"))
+		if err != nil {
+			writeError(w, http.StatusBadRequest, "invalid id")
+			return
+		}
+
+		var req request
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			writeError(w, http.StatusBadRequest, "invalid request body")
+			return
+		}
+
+		cfg := &domain.SiteUnifiConfig{
+			SiteID:                 siteID,
+			UnifiURL:               strings.TrimSpace(req.UnifiURL),
+			UnifiAPIToken:          strings.TrimSpace(req.UnifiAPIToken),
+			UnifiAPIBaseURL:        strings.TrimSpace(req.UnifiAPIBaseURL),
+			UnifiWSURL:             strings.TrimSpace(req.UnifiWSURL),
+			UnifiUnlockURLTemplate: strings.TrimSpace(req.UnifiUnlockURLTemplate),
+		}
+
+		if err := sites.UpdateUnifiConfig(r.Context(), actorID(r), actorRole(r), cfg); err != nil {
+			writeError(w, httpStatusForError(err), err.Error())
+			return
+		}
+
+		writeJSON(w, http.StatusOK, map[string]any{"site_id": siteID, "updated": true})
+	}
+}
+
 func getSiteSlotMetricsHandler(sites service.SiteService) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		siteID, err := parseUUID(chi.URLParam(r, "id"))
@@ -774,6 +842,49 @@ func updateUserVehiclePlateHandler(people service.PeopleService) http.HandlerFun
 	}
 }
 
+func createUserVehicleHandler(people service.PeopleService) http.HandlerFunc {
+	type request struct {
+		LicensePlate string `json:"license_plate"`
+	}
+	return func(w http.ResponseWriter, r *http.Request) {
+		if people == nil {
+			writeError(w, http.StatusNotFound, "people endpoint is not configured")
+			return
+		}
+
+		role := actorRole(r)
+		if role != domain.RoleAdmin && role != domain.RoleSiteManager && role != domain.RoleUser {
+			writeError(w, http.StatusForbidden, domain.ErrForbidden.Error())
+			return
+		}
+
+		userID, err := parseUUID(chi.URLParam(r, "user_id"))
+		if err != nil {
+			writeError(w, http.StatusBadRequest, "invalid user id")
+			return
+		}
+
+		var req request
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			writeError(w, http.StatusBadRequest, "invalid request body")
+			return
+		}
+
+		vehicle, err := people.CreateUserVehicle(r.Context(), service.CreateUserVehicleRequest{
+			UserID:       userID,
+			LicensePlate: req.LicensePlate,
+			ActorID:      actorID(r),
+			ActorRole:    role,
+		})
+		if err != nil {
+			writeError(w, httpStatusForError(err), err.Error())
+			return
+		}
+
+		writeJSON(w, http.StatusCreated, redactVehicleForRole(vehicle, role))
+	}
+}
+
 // ── bookings ──────────────────────────────
 
 func listBookingsHandler(bookings service.BookingService, sites service.SiteService) http.HandlerFunc {
@@ -991,7 +1102,7 @@ func createGateHandler(gates service.GateService, sites service.SiteService) htt
 		Direction     domain.GateDirection `json:"direction"`
 	}
 	return func(w http.ResponseWriter, r *http.Request) {
-		if actorRole(r) != domain.RoleSiteManager {
+		if actorRole(r) != domain.RoleSiteManager && actorRole(r) != domain.RoleAdmin {
 			writeError(w, http.StatusForbidden, domain.ErrForbidden.Error())
 			return
 		}

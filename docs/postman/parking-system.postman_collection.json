@@ -160,6 +160,30 @@
                             "raw": "{\n  \"name\": \"HQ Parking\",\n  \"description\": \"Main office underground parking\"\n}"
                         }
                     }
+                },
+                {
+                    "name": "Get Site UniFi Config (admin)",
+                    "request": {
+                        "method": "GET",
+                        "url": "{{baseUrl}}/api/v1/sites/{{siteId}}/unifi-config"
+                    }
+                },
+                {
+                    "name": "Update Site UniFi Config (admin)",
+                    "request": {
+                        "method": "PUT",
+                        "url": "{{baseUrl}}/api/v1/sites/{{siteId}}/unifi-config",
+                        "header": [
+                            {
+                                "key": "Content-Type",
+                                "value": "application/json"
+                            }
+                        ],
+                        "body": {
+                            "mode": "raw",
+                            "raw": "{\n  \"unifi_url\": \"https://192.168.7.1:12445\",\n  \"unifi_api_token\": \"\",\n  \"unifi_api_base_url\": \"https://192.168.7.1:12445/api/v1/developer\",\n  \"unifi_ws_url\": \"wss://192.168.7.1:12445/api/v1/developer/devices/notifications\",\n  \"unifi_unlock_url_template\": \"https://192.168.7.1:12445/api/v1/developer/doors/%s/unlock\"\n}"
+                        }
+                    }
                 }
             ]
         },

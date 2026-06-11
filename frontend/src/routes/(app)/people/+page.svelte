@@ -8,8 +8,21 @@
         siteName,
     } from "$lib/utils";
 
-    let { data } = $props();
+    let { data, form } = $props();
     const isAdmin = $derived((data as any).role === "admin");
+    const canManageVehicles = $derived(
+        (data as any).role === "admin" || (data as any).role === "site_manager",
+    );
+
+    let showCreateUser = $state(false);
+    let showAttachVehicle = $state(false);
+    let newUserName = $state("");
+    let newUserEmail = $state("");
+    let newUserPassword = $state("");
+    let newUserRole = $state("user");
+    let newUserPlate = $state("");
+    let attachUserID = $state("");
+    let attachPlate = $state("");
 
     let name = $state("");
     let licensePlate = $state("");
@@ -31,6 +44,24 @@
     const active = $derived(
         data.people.filter((p: any) => p.session_status === "active").length,
     );
+
+    $effect(() => {
+        if (form?.ok) {
+            if (form?.action === "createUserWithVehicle") {
+                showCreateUser = false;
+                newUserName = "";
+                newUserEmail = "";
+                newUserPassword = "";
+                newUserRole = "user";
+                newUserPlate = "";
+            }
+            if (form?.action === "addVehicleToUser") {
+                showAttachVehicle = false;
+                attachUserID = "";
+                attachPlate = "";
+            }
+        }
+    });
 
     function exportPeopleCsv() {
         const rows = (data.people as any[]).map((p) => {
@@ -85,18 +116,226 @@
                 Users & Visitors
             </h1>
             <p class="text-sm text-slate-500 mt-0.5">
-                {total} sessions shown · {active} active
+                {total} records shown · {active} active sessions
             </p>
         </div>
-        <button
-            type="button"
-            onclick={exportPeopleCsv}
-            disabled={data.people.length === 0}
-            class="rounded-lg border px-3 py-2 text-sm text-slate-700 hover:bg-slate-50 transition-colors disabled:opacity-40 disabled:cursor-not-allowed"
-        >
-            <i class="ri-file-download-line mr-1"></i>Export CSV
-        </button>
+        <div class="flex items-center gap-2">
+            <button
+                type="button"
+                onclick={exportPeopleCsv}
+                disabled={data.people.length === 0}
+                class="rounded-lg border px-3 py-2 text-sm text-slate-700 hover:bg-slate-50 transition-colors disabled:opacity-40 disabled:cursor-not-allowed"
+            >
+                <i class="ri-file-download-line mr-1"></i>Export CSV
+            </button>
+            {#if isAdmin}
+                <button
+                    type="button"
+                    onclick={() => (showCreateUser = !showCreateUser)}
+                    class="rounded-lg bg-cyan-600 px-3 py-2 text-sm text-white hover:bg-cyan-700 transition-colors"
+                >
+                    <i
+                        class={showCreateUser
+                            ? "ri-close-line mr-1"
+                            : "ri-user-add-line mr-1"}
+                    ></i>
+                    {showCreateUser ? "Cancel" : "New User"}
+                </button>
+            {/if}
+            {#if canManageVehicles}
+                <button
+                    type="button"
+                    onclick={() => (showAttachVehicle = !showAttachVehicle)}
+                    class="rounded-lg bg-slate-900 px-3 py-2 text-sm text-white hover:bg-slate-800 transition-colors"
+                >
+                    <i
+                        class={showAttachVehicle
+                            ? "ri-close-line mr-1"
+                            : "ri-car-line mr-1"}
+                    ></i>
+                    {showAttachVehicle ? "Cancel" : "Attach Plate"}
+                </button>
+            {/if}
+        </div>
     </div>
+
+    {#if form?.error}
+        <div
+            class="rounded-lg bg-red-50 border border-red-200 px-4 py-3 text-sm text-red-700"
+        >
+            <i class="ri-error-warning-line mr-1"></i>{form.error}
+        </div>
+    {/if}
+    {#if form?.ok && form?.message}
+        <div
+            class="rounded-lg bg-green-50 border border-green-200 px-4 py-3 text-sm text-green-800"
+        >
+            <i class="ri-checkbox-circle-line mr-1"></i>{form.message}
+            {#if form?.created_user_id}
+                <span
+                    class="ml-2 font-mono text-xs bg-green-100 px-2 py-0.5 rounded"
+                    >{form.created_user_id}</span
+                >
+            {/if}
+        </div>
+    {/if}
+
+    {#if isAdmin && showCreateUser}
+        <div class="bg-white rounded-xl border shadow-sm p-5">
+            <h2 class="font-semibold text-slate-800 mb-4">
+                Create User With Car
+            </h2>
+            <form
+                method="POST"
+                action="?/createUserWithVehicle"
+                class="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4"
+            >
+                <div>
+                    <label
+                        for="new-user-name"
+                        class="block text-xs font-medium text-slate-600 mb-1"
+                        >Name *</label
+                    >
+                    <input
+                        id="new-user-name"
+                        type="text"
+                        name="name"
+                        bind:value={newUserName}
+                        required
+                        class="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-cyan-500"
+                    />
+                </div>
+                <div>
+                    <label
+                        for="new-user-email"
+                        class="block text-xs font-medium text-slate-600 mb-1"
+                        >Email *</label
+                    >
+                    <input
+                        id="new-user-email"
+                        type="email"
+                        name="email"
+                        bind:value={newUserEmail}
+                        required
+                        class="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-cyan-500"
+                    />
+                </div>
+                <div>
+                    <label
+                        for="new-user-password"
+                        class="block text-xs font-medium text-slate-600 mb-1"
+                        >Password *</label
+                    >
+                    <input
+                        id="new-user-password"
+                        type="password"
+                        name="password"
+                        bind:value={newUserPassword}
+                        required
+                        minlength="8"
+                        class="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-cyan-500"
+                    />
+                </div>
+                <div>
+                    <label
+                        for="new-user-role"
+                        class="block text-xs font-medium text-slate-600 mb-1"
+                        >Role *</label
+                    >
+                    <select
+                        id="new-user-role"
+                        name="role"
+                        bind:value={newUserRole}
+                        class="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-cyan-500"
+                    >
+                        <option value="user">User</option>
+                        <option value="operator">Operator</option>
+                        <option value="site_manager">Site Manager</option>
+                        <option value="visitor">Visitor</option>
+                    </select>
+                </div>
+                <div>
+                    <label
+                        for="new-user-plate"
+                        class="block text-xs font-medium text-slate-600 mb-1"
+                        >Primary Plate</label
+                    >
+                    <input
+                        id="new-user-plate"
+                        type="text"
+                        name="license_plate"
+                        bind:value={newUserPlate}
+                        placeholder="BAT-123"
+                        class="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm uppercase focus:outline-none focus:ring-2 focus:ring-cyan-500"
+                    />
+                </div>
+                <div class="flex items-end">
+                    <button
+                        type="submit"
+                        class="rounded-lg bg-slate-900 px-5 py-2 text-sm font-medium text-white hover:bg-slate-800 transition-colors"
+                        >Create User</button
+                    >
+                </div>
+            </form>
+        </div>
+    {/if}
+
+    {#if canManageVehicles && showAttachVehicle}
+        <div class="bg-white rounded-xl border shadow-sm p-5">
+            <h2 class="font-semibold text-slate-800 mb-4">
+                Attach Additional Plate To User
+            </h2>
+            <form
+                method="POST"
+                action="?/addVehicleToUser"
+                class="grid grid-cols-1 md:grid-cols-3 gap-4"
+            >
+                <div>
+                    <label
+                        for="attach-user-id"
+                        class="block text-xs font-medium text-slate-600 mb-1"
+                        >User ID *</label
+                    >
+                    <input
+                        id="attach-user-id"
+                        type="text"
+                        name="user_id"
+                        bind:value={attachUserID}
+                        required
+                        placeholder="UUID"
+                        class="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm font-mono focus:outline-none focus:ring-2 focus:ring-cyan-500"
+                    />
+                </div>
+                <div>
+                    <label
+                        for="attach-plate"
+                        class="block text-xs font-medium text-slate-600 mb-1"
+                        >License Plate *</label
+                    >
+                    <input
+                        id="attach-plate"
+                        type="text"
+                        name="license_plate"
+                        bind:value={attachPlate}
+                        required
+                        placeholder="BAT-456"
+                        class="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm uppercase focus:outline-none focus:ring-2 focus:ring-cyan-500"
+                    />
+                </div>
+                <div class="flex items-end">
+                    <button
+                        type="submit"
+                        class="rounded-lg bg-slate-900 px-5 py-2 text-sm font-medium text-white hover:bg-slate-800 transition-colors"
+                        >Attach Plate</button
+                    >
+                </div>
+            </form>
+            <p class="mt-3 text-xs text-slate-500">
+                Tip: after creating a user, copy the returned user ID from the
+                green confirmation banner.
+            </p>
+        </div>
+    {/if}
 
     <form method="GET" class="bg-white rounded-xl border shadow-sm p-4">
         <div
@@ -232,6 +471,9 @@
                         <th class="px-4 py-3">Entry</th>
                         <th class="px-4 py-3">Exit</th>
                         <th class="px-4 py-3">Status</th>
+                        {#if canManageVehicles}
+                            <th class="px-4 py-3">Plate Action</th>
+                        {/if}
                         {#if isAdmin}
                             <th class="px-4 py-3">Session</th>
                         {/if}
@@ -284,6 +526,38 @@
                                     {(p as any).session_status}
                                 </span>
                             </td>
+                            {#if canManageVehicles}
+                                <td class="px-4 py-3">
+                                    {#if (p as any).type === "user" && (p as any).vehicle_id}
+                                        <form
+                                            method="POST"
+                                            action="?/updateVehiclePlate"
+                                            class="flex items-center gap-2"
+                                        >
+                                            <input
+                                                type="hidden"
+                                                name="vehicle_id"
+                                                value={(p as any).vehicle_id}
+                                            />
+                                            <input
+                                                type="text"
+                                                name="license_plate"
+                                                value={(p as any).license_plate}
+                                                class="w-28 rounded-lg border border-slate-300 px-2 py-1 text-xs uppercase focus:outline-none focus:ring-2 focus:ring-cyan-500"
+                                            />
+                                            <button
+                                                type="submit"
+                                                class="rounded border px-2 py-1 text-xs text-slate-700 hover:bg-slate-50"
+                                                >Save</button
+                                            >
+                                        </form>
+                                    {:else}
+                                        <span class="text-xs text-slate-400"
+                                            >N/A</span
+                                        >
+                                    {/if}
+                                </td>
+                            {/if}
                             {#if isAdmin}
                                 <td
                                     class="px-4 py-3 font-mono text-xs text-slate-500"
@@ -296,7 +570,13 @@
                     {:else}
                         <tr>
                             <td
-                                colspan={isAdmin ? 8 : 7}
+                                colspan={isAdmin
+                                    ? canManageVehicles
+                                        ? 9
+                                        : 8
+                                    : canManageVehicles
+                                      ? 8
+                                      : 7}
                                 class="px-4 py-12 text-center text-slate-400"
                             >
                                 <i class="ri-team-line text-2xl block mb-2"></i>

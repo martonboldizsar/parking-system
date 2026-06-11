@@ -130,6 +130,29 @@ func (f *fakeSiteService) UpdateCapacity(ctx context.Context, siteID uuid.UUID, 
 	return nil
 }
 
+func (f *fakeSiteService) GetUnifiConfig(ctx context.Context, actorID, siteID uuid.UUID, actorRole domain.UserRole) (*domain.SiteUnifiConfig, error) {
+	if actorRole != domain.RoleAdmin {
+		return nil, domain.ErrForbidden
+	}
+	if _, ok := f.sites[siteID]; !ok {
+		return nil, domain.ErrNotFound
+	}
+	return &domain.SiteUnifiConfig{SiteID: siteID}, nil
+}
+
+func (f *fakeSiteService) UpdateUnifiConfig(ctx context.Context, actorID uuid.UUID, actorRole domain.UserRole, cfg *domain.SiteUnifiConfig) error {
+	if actorRole != domain.RoleAdmin {
+		return domain.ErrForbidden
+	}
+	if cfg == nil || cfg.SiteID == uuid.Nil {
+		return domain.ErrInvalidInput
+	}
+	if _, ok := f.sites[cfg.SiteID]; !ok {
+		return domain.ErrNotFound
+	}
+	return nil
+}
+
 func (f *fakeSiteService) IsAuthorized(ctx context.Context, actorID, siteID uuid.UUID, actorRole domain.UserRole) (bool, error) {
 	if actorRole == domain.RoleAdmin {
 		return true, nil
@@ -515,7 +538,7 @@ func TestOnlyAdminCanCreateSite(t *testing.T) {
 	}
 }
 
-func TestOnlySiteManagerCanCreateGate(t *testing.T) {
+func TestAdminAndSiteManagerCanCreateGate(t *testing.T) {
 	secret := "test-secret"
 	adminID := uuid.New()
 	managerID := uuid.New()
@@ -533,7 +556,7 @@ func TestOnlySiteManagerCanCreateGate(t *testing.T) {
 	managerToken := makeJWT(t, secret, managerID, domain.RoleSiteManager)
 	userToken := makeJWT(t, secret, userID, domain.RoleUser)
 
-	adminForbidden := doJSONRequest(
+	adminCreated := doJSONRequest(
 		t,
 		router,
 		http.MethodPost,
@@ -541,8 +564,8 @@ func TestOnlySiteManagerCanCreateGate(t *testing.T) {
 		adminToken,
 		map[string]any{"site_id": siteID, "name": "Entry A", "unifi_door_id": "door-1", "direction": "entry"},
 	)
-	if adminForbidden.Code != http.StatusForbidden {
-		t.Fatalf("expected 403 for admin create gate, got %d body=%s", adminForbidden.Code, adminForbidden.Body.String())
+	if adminCreated.Code != http.StatusCreated {
+		t.Fatalf("expected 201 for admin create gate, got %d body=%s", adminCreated.Code, adminCreated.Body.String())
 	}
 
 	userForbidden := doJSONRequest(
@@ -910,6 +933,8 @@ type fakePeopleService struct {
 
 	lastPlateReq service.UpdateUserVehiclePlateRequest
 	updated      *domain.Vehicle
+
+	lastCreateVehicleReq service.CreateUserVehicleRequest
 }
 
 func (f *fakePeopleService) ListPeople(ctx context.Context, req service.PeopleFilter) ([]*service.PersonRecord, error) {
@@ -930,6 +955,15 @@ func (f *fakePeopleService) UpdateUserVehiclePlate(ctx context.Context, req serv
 	}
 	ownerID := uuid.New()
 	return &domain.Vehicle{ID: req.VehicleID, LicensePlate: req.LicensePlate, OwnerID: &ownerID, CreatedAt: time.Now().UTC()}, nil
+}
+
+func (f *fakePeopleService) CreateUserVehicle(ctx context.Context, req service.CreateUserVehicleRequest) (*domain.Vehicle, error) {
+	f.lastCreateVehicleReq = req
+	if req.ActorRole != domain.RoleAdmin && req.ActorRole != domain.RoleSiteManager && req.ActorRole != domain.RoleUser {
+		return nil, domain.ErrForbidden
+	}
+	ownerID := req.UserID
+	return &domain.Vehicle{ID: uuid.New(), LicensePlate: req.LicensePlate, OwnerID: &ownerID, CreatedAt: time.Now().UTC()}, nil
 }
 
 func TestAdminCanListPeople(t *testing.T) {
@@ -1054,6 +1088,55 @@ func TestOperatorCannotUpdateUserVehiclePlate(t *testing.T) {
 		"/api/v1/people/vehicles/"+vehicleID.String()+"/license-plate",
 		opToken,
 		map[string]any{"license_plate": "NEW-123"},
+	)
+	if resp.Code != http.StatusForbidden {
+		t.Fatalf("expected 403, got %d body=%s", resp.Code, resp.Body.String())
+	}
+}
+
+func TestAdminCanCreateUserVehicle(t *testing.T) {
+	secret := "test-secret"
+	adminID := uuid.New()
+	targetUserID := uuid.New()
+
+	fakePeople := &fakePeopleService{}
+	router := NewRouter(&config.Config{JWTSecret: secret}, Services{Sites: newFakeSiteService(), People: fakePeople}, slog.Default())
+	adminToken := makeJWT(t, secret, adminID, domain.RoleAdmin)
+
+	resp := doJSONRequest(
+		t,
+		router,
+		http.MethodPost,
+		"/api/v1/people/users/"+targetUserID.String()+"/vehicles",
+		adminToken,
+		map[string]any{"license_plate": "BAT-123"},
+	)
+	if resp.Code != http.StatusCreated {
+		t.Fatalf("expected 201, got %d body=%s", resp.Code, resp.Body.String())
+	}
+	if fakePeople.lastCreateVehicleReq.UserID != targetUserID {
+		t.Fatalf("expected user id %s, got %s", targetUserID, fakePeople.lastCreateVehicleReq.UserID)
+	}
+	if fakePeople.lastCreateVehicleReq.LicensePlate != "BAT-123" {
+		t.Fatalf("expected license_plate BAT-123, got %q", fakePeople.lastCreateVehicleReq.LicensePlate)
+	}
+}
+
+func TestOperatorCannotCreateUserVehicle(t *testing.T) {
+	secret := "test-secret"
+	opID := uuid.New()
+	targetUserID := uuid.New()
+
+	router := NewRouter(&config.Config{JWTSecret: secret}, Services{Sites: newFakeSiteService(), People: &fakePeopleService{}}, slog.Default())
+	opToken := makeJWT(t, secret, opID, domain.RoleOperator)
+
+	resp := doJSONRequest(
+		t,
+		router,
+		http.MethodPost,
+		"/api/v1/people/users/"+targetUserID.String()+"/vehicles",
+		opToken,
+		map[string]any{"license_plate": "BAT-123"},
 	)
 	if resp.Code != http.StatusForbidden {
 		t.Fatalf("expected 403, got %d body=%s", resp.Code, resp.Body.String())

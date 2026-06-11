@@ -14,12 +14,18 @@ export const load: PageServerLoad = async ({ parent, url }) => {
     const selectedSiteId = url.searchParams.get('site_id') ?? '';
 
     let gates: Record<string, unknown>[] = [];
+    let siteUnifiConfig: Record<string, unknown> | null = null;
     if (selectedSiteId) {
         const res = await authApi(token, `/api/v1/gates?site_id=${selectedSiteId}`);
         gates = res.ok ? await res.json() : [];
+
+        if (role === 'admin') {
+            const cfgRes = await authApi(token, `/api/v1/sites/${selectedSiteId}/unifi-config`);
+            siteUnifiConfig = cfgRes.ok ? await cfgRes.json() : null;
+        }
     }
 
-    return { gates, selectedSiteId };
+    return { gates, selectedSiteId, siteUnifiConfig };
 };
 
 export const actions: Actions = {
@@ -50,7 +56,8 @@ export const actions: Actions = {
         const token = cookies.get(AUTH_COOKIE);
         if (!token) return fail(401, { error: 'Not authenticated' });
         const { roleFromJWT } = await import('$lib/roles');
-        if (roleFromJWT(token) !== 'site_manager') return fail(403, { error: 'Forbidden' });
+        const role = roleFromJWT(token);
+        if (role !== 'site_manager' && role !== 'admin') return fail(403, { error: 'Forbidden' });
 
         const fd = await request.formData();
         const site_id = String(fd.get('site_id') ?? '');
@@ -91,6 +98,37 @@ export const actions: Actions = {
         const body = await res.json().catch(() => ({}));
         if (!res.ok) return fail(res.status, { error: (body as any).error ?? 'Failed to update capacity' });
         return { ok: true, action: 'updateCapacity' };
+    },
+
+    updateSiteUnifiConfig: async ({ request, cookies }) => {
+        const token = cookies.get(AUTH_COOKIE);
+        if (!token) return fail(401, { error: 'Not authenticated' });
+        const { roleFromJWT } = await import('$lib/roles');
+        if (roleFromJWT(token) !== 'admin') return fail(403, { error: 'Forbidden' });
+
+        const fd = await request.formData();
+        const site_id = String(fd.get('site_id') ?? '');
+        const unifi_url = String(fd.get('unifi_url') ?? '');
+        const unifi_api_token = String(fd.get('unifi_api_token') ?? '');
+        const unifi_api_base_url = String(fd.get('unifi_api_base_url') ?? '');
+        const unifi_ws_url = String(fd.get('unifi_ws_url') ?? '');
+        const unifi_unlock_url_template = String(fd.get('unifi_unlock_url_template') ?? '');
+
+        if (!site_id) return fail(400, { error: 'Site ID is required' });
+
+        const res = await authApi(token, `/api/v1/sites/${site_id}/unifi-config`, {
+            method: 'PUT',
+            body: JSON.stringify({
+                unifi_url,
+                unifi_api_token,
+                unifi_api_base_url,
+                unifi_ws_url,
+                unifi_unlock_url_template
+            })
+        });
+        const body = await res.json().catch(() => ({}));
+        if (!res.ok) return fail(res.status, { error: (body as any).error ?? 'Failed to update UniFi config' });
+        return { ok: true, action: 'updateSiteUnifiConfig' };
     },
 
     simulateLpr: async ({ request }) => {
