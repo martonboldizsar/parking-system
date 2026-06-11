@@ -3,7 +3,7 @@
 Production-oriented parking management platform with:
 
 - Go API (auth, sites, gates, sessions, bookings, invitations, audit)
-- SvelteKit 5 multi-page admin console
+- SvelteKit 2 multi-page admin console
 - PostgreSQL persistence
 - UniFi Access integration modes (`noop` for local simulation, `native` for real hardware)
 
@@ -482,6 +482,75 @@ Use `noop` mode (default). Practical flow:
 Postman collection:
 
 - [docs/postman/parking-system.postman_collection.json](docs/postman/parking-system.postman_collection.json)
+
+## Native Mode With Real UniFi Hardware
+
+Use this mode when testing against a real UniFi Access hub + devices.
+
+Important notes:
+
+- The backend connects to the UniFi Access **hub/controller URL** (`UNIFI_URL`), not directly to camera/intercom IPs.
+- Some UniFi Access firmware exposes the developer API on a dedicated port (for example `:12445`) instead of the legacy `/proxy/access/api/v2` path on `:443`.
+- Gate matching is done by `unifi_door_id` from incoming events.
+  - For LPR events, if `door_id` is present it is used.
+  - If `door_id` is missing, `device_id` is used as fallback.
+
+Optional explicit API overrides for firmware-specific docs:
+
+- `UNIFI_API_BASE_URL`: full URL or path to the REST API base
+- `UNIFI_WS_URL`: full URL or path to the websocket subscribe endpoint base
+- `UNIFI_UNLOCK_URL_TEMPLATE`: full URL or path template for unlock requests; use `%s` where the door ID should be inserted
+
+Examples:
+
+```bash
+# Legacy proxy path on 443
+UNIFI_URL="https://192.168.7.1"
+
+# Developer API on a dedicated port
+UNIFI_URL="https://192.168.7.1:12445"
+
+# Exact contract overrides from the UniFi API docs
+UNIFI_API_BASE_URL="https://192.168.7.1:12445/api/v1/developer"
+UNIFI_WS_URL="wss://192.168.7.1:12445/api/v1/developer/devices/notifications"
+UNIFI_UNLOCK_URL_TEMPLATE="https://192.168.7.1:12445/api/v1/developer/doors/%s/unlock"
+```
+
+Example using a hub at `192.168.0.69`:
+
+```bash
+export INTEGRATION_MODE=native
+export UNIFI_URL="https://192.168.0.69"
+export UNIFI_API_TOKEN="<your-unifi-access-token>"
+
+make down
+make build
+make seed
+```
+
+Verify native mode is active:
+
+```bash
+make logs-api
+```
+
+Look for:
+
+- `integration=native` during startup
+- `connected to unifi access event stream`
+
+### Mapping Entry/Exit Gates Correctly
+
+When creating gates in your app/API, set `unifi_door_id` to the identifier emitted by your UniFi event stream for that lane (entry/exit). This may be a door ID or, on some LPR payloads, the device ID.
+
+Practical workflow:
+
+1. Create temporary gates for entry and exit.
+2. Trigger a real read (plate/intercom/door action) at each lane.
+3. Check API logs for emitted payload identifiers.
+4. Update gate `unifi_door_id` values so each lane maps to the matching incoming ID.
+
+If events are arriving but sessions are not created, the most common cause is `unifi_door_id` mismatch between incoming UniFi event payload and your stored gate rows.
 
 ## Production Notes
 
