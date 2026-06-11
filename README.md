@@ -2,10 +2,12 @@
 
 Production-oriented parking management platform with:
 
-- Go API (auth, sites, gates, sessions, bookings, invitations, audit)
-- SvelteKit 2 multi-page admin console
+- Go API (auth, sites, gates, sessions, bookings, invitations, people/vehicles, audit)
+- SvelteKit multi-page admin console
 - PostgreSQL persistence
-- UniFi Access integration modes (`noop` for local simulation, `native` for real hardware)
+- Multi-site UniFi Access integration with per-site controller config (managed in the UI)
+- Integration modes: `noop` for local simulation, `native` for real hardware
+- Automatic barrier control on LPR plate reads (access policy + `/lpr` monitor)
 
 ## Contents
 
@@ -29,14 +31,18 @@ Production-oriented parking management platform with:
 
 This project manages vehicle access and parking lifecycle end-to-end:
 
-- Register sites and gates
+- Register multiple sites and gates
+- Configure UniFi Access per site (multi-controller), managed from the admin UI
+- Manage users and their registered vehicles/license plates
 - Open/close parking sessions
 - Pre-authorize visitors with invitations
 - Schedule bookings
-- Trigger gate commands
+- Trigger gate commands manually
+- Automatically open the barrier on LPR plate reads when access is allowed
+- Monitor live LPR outcomes (opened / denied / open failed)
 - Record a complete audit trail
 
-The system is designed so you can fully test workflows without hardware in `noop` mode.
+The system is designed so you can fully test workflows without hardware in `noop` mode. UniFi controllers are configured **per site in the database** (via the admin UI), so a single deployment can serve many sites each with their own controller.
 
 ## Architecture
 
@@ -123,9 +129,10 @@ The frontend is a multi-page app with server-side actions and auth-protected rou
 | `/sessions` | Session table, filters, manual end-session action (site must be selected first) |
 | `/bookings` | Booking table, slot-status inspector, search + filters, cancel action (site must be selected first) |
 | `/invitations` | Invitation table, search + filters, create + revoke (site must be selected first) |
-| `/people` | Users & visitors session view (admin and site_manager only), filters + CSV export |
-| `/sites` | Site and gate management, unlock gate, LPR simulation (admins/operators only) |
+| `/people` | User/vehicle management + people activity view (admin and site_manager only), filters + CSV export |
+| `/sites` | Site and gate management, per-site UniFi config (admin), unlock gate, LPR simulation (admins/operators only) |
 | `/audit` | Audit log with filter/search and payload inspection |
+| `/lpr` | LPR monitor timeline showing opened/denied/open_failed outcomes |
 | `/logout` | Clears auth cookie and returns to login |
 
 ## User Roles & Authorization
@@ -216,8 +223,11 @@ Configuration is environment-variable driven. Local defaults are in [docker-comp
 | `READ_TIMEOUT` | `30s` | HTTP read timeout |
 | `WRITE_TIMEOUT` | `30s` | HTTP write timeout |
 | `STALE_SESSION_AGE` | `24h` | Max age before stale session handling |
-| `UNIFI_URL` | unset | Required in native mode |
-| `UNIFI_API_TOKEN` | unset | Required in native mode |
+| `UNIFI_URL` | unset | Optional global/default UniFi controller URL (native mode) |
+| `UNIFI_API_TOKEN` | unset | Optional global/default UniFi token (native mode) |
+| `UNIFI_API_BASE_URL` | unset | Optional API base override |
+| `UNIFI_WS_URL` | unset | Optional websocket URL override |
+| `UNIFI_UNLOCK_URL_TEMPLATE` | unset | Optional unlock route template (`%s` = door id) |
 | `API_BASE_URL` | `http://app:8080` in compose | Frontend server-side API target |
 
 ## Makefile Commands
@@ -393,6 +403,8 @@ All responses are JSON. Error shape:
   - `GET /api/v1/sites/{id}`
   - `GET /api/v1/sites/{id}/slot-metrics`
   - `PUT /api/v1/sites/{id}/capacity`
+  - `GET /api/v1/sites/{id}/unifi-config`
+  - `PUT /api/v1/sites/{id}/unifi-config`
   - `GET /api/v1/sites/{id}/authorizations`
   - `POST /api/v1/sites/{id}/authorizations`
   - `DELETE /api/v1/sites/{id}/authorizations/{user_id}`
@@ -408,6 +420,7 @@ All responses are JSON. Error shape:
   - `PATCH /api/v1/sessions/{id}/end`
 - People:
   - `GET /api/v1/people`
+  - `POST /api/v1/people/users/{user_id}/vehicles`
   - `PATCH /api/v1/people/vehicles/{vehicle_id}/license-plate`
 - Bookings:
   - `GET /api/v1/bookings`
@@ -485,15 +498,52 @@ Postman collection:
 
 ## Native Mode With Real UniFi Hardware
 
-Use this mode when testing against a real UniFi Access hub + devices.
+Use this mode when testing against a real UniFi Access hub + devices. Set `INTEGRATION_MODE=native` and configure controllers per site (see below).
+
+### Configuring UniFi Per Site (primary, multi-site)
+
+UniFi credentials are configured **per site** and stored in the database. This is the primary mechanism in the multi-site model — you do not need any global UniFi env vars.
+
+1. Log in as an admin.
+2. Go to `/sites`, select the site, and open **Site UniFi Configuration**.
+3. Fill in the fields for that site's controller:
+   - **UniFi URL** — the controller/hub URL (e.g. `https://192.168.7.1:12445`)
+   - **UniFi API Base URL** — optional REST API base override (e.g. `https://192.168.7.1:12445/api/v1/developer`)
+   - **UniFi WS URL** — optional websocket subscribe URL (e.g. `wss://192.168.7.1:12445/api/v1/developer/devices/notifications`)
+   - **UniFi Unlock URL Template** — optional unlock route template; use `%s` for the door ID
+   - **UniFi API Token** — the controller's access token (write-only; the API only reports whether a token is set)
+4. Save. The backend hot-reloads the active provider set every ~20s, so new/updated site controllers connect without a restart.
+
+The backend fans in events from every configured site controller and routes each event to the matching gate by `unifi_door_id`.
+
+The same equivalent config can be set/read via API: `GET /api/v1/sites/{id}/unifi-config` and `PUT /api/v1/sites/{id}/unifi-config`.
+
+### Optional Global Fallback (single-controller)
+
+For a single-controller deployment you may instead set global UniFi env vars (`UNIFI_URL`, `UNIFI_API_TOKEN`, and the optional overrides below). These act as a default/fallback controller and are **not required** when using per-site config. Leave them blank to rely entirely on per-site configuration.
 
 Important notes:
 
-- The backend connects to the UniFi Access **hub/controller URL** (`UNIFI_URL`), not directly to camera/intercom IPs.
+- The backend connects to the UniFi Access **hub/controller URL**, not directly to camera/intercom IPs.
 - Some UniFi Access firmware exposes the developer API on a dedicated port (for example `:12445`) instead of the legacy `/proxy/access/api/v2` path on `:443`.
 - Gate matching is done by `unifi_door_id` from incoming events.
   - For LPR events, if `door_id` is present it is used.
   - If `door_id` is missing, `device_id` is used as fallback.
+- This app listens to UniFi via websocket event stream (no UniFi webhook setup required).
+
+### LPR Access Policy (Current Behavior)
+
+On entry LPR events, the backend evaluates access and only opens the barrier when allowed:
+
+1. Active booking for the plate/vehicle
+2. Valid invitation for that site
+3. Registered vehicle owner authorized for the site (or owner is admin/site_manager for that site)
+
+Outcomes are visible in `/lpr` as:
+
+- `opened`
+- `denied`
+- `open_failed`
 
 Optional explicit API overrides for firmware-specific docs:
 
@@ -552,10 +602,15 @@ Practical workflow:
 
 If events are arriving but sessions are not created, the most common cause is `unifi_door_id` mismatch between incoming UniFi event payload and your stored gate rows.
 
+If no record appears in `/lpr`, check API logs for gate mapping issues:
+
+- `ingestor: lpr event missing unifi_door_id`
+- `ingestor: gate not found for unifi_door_id`
+
 ## Production Notes
 
 - Change `JWT_SECRET` immediately
-- Use `INTEGRATION_MODE=native` with valid `UNIFI_URL` and `UNIFI_API_TOKEN`
+- Use `INTEGRATION_MODE=native` and configure each site's UniFi controller in the admin UI (`/sites` > Site UniFi Configuration). Global `UNIFI_*` env vars are an optional single-controller fallback only.
 - Put API and DB behind restricted network boundaries
 - Use managed TLS termination/proxy in front of API and frontend
 - Restrict/disable dev simulation endpoints in non-dev environments
